@@ -9,7 +9,7 @@
 /*
  * Only reported to user space (gpu_freq_khz_min/max of the core properties):
  * the range of Samsung's DVFS table for the 8890 as shipped (260..650 MHz).
- * Nothing in the kernel sets a frequency from these.
+ * The levels in use are chosen in exynos8890_g3d.c.
  */
 #define GPU_FREQ_KHZ_MAX 650000
 #define GPU_FREQ_KHZ_MIN 260000
