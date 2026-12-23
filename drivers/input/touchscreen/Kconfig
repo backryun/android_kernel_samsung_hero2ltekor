@@ -538,6 +538,19 @@ config TOUCHSCREEN_S6SY761
 	  To compile this driver as module, choose M here: the
 	  module will be called s6sy761.
 
+config TOUCHSCREEN_SEC_TS
+	tristate "Samsung sec_ts touchscreen (Galaxy S7 edge)"
+	depends on I2C
+	select INPUT_SEC_CLASS
+	help
+	  Say Y here for the Samsung LSI touchscreen controller of the
+	  Galaxy S7 edge (Samsung's "sec_ts" driver).  Its registers differ
+	  from those of the S6SY761.  Includes the part of
+	  /sys/class/sec/tsp that the LineageOS touch HAL uses.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called sec_ts.
+
 config TOUCHSCREEN_GUNZE
 	tristate "Gunze AHL-51S touchscreen"
 	select SERIO

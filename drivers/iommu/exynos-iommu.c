@@ -2,13 +2,31 @@
 /*
  * Copyright (c) 2011,2016 Samsung Electronics Co., Ltd.
  *		http://www.samsung.com
+ *
+ * HERO2 (Exynos 8890, Galaxy S7 edge) additions, each marked "HERO2:" at
+ * its place:
+ *  - compatible "samsung,exynos8890-sysmmu" (the hardware reports v6.0 and
+ *    is driven as v5: same registers, same page table format);
+ *  - "hero2,keep-clocks-on": clocks enabled at probe and never gated;
+ *  - "hero2,always-on": the sysmmu is resumed at probe and stays resumed,
+ *    for a master whose runtime PM cannot switch it;
+ *  - a fault is logged (rate-limited) instead of being a panic, and a
+ *    master that keeps faulting cannot keep a CPU in the handler;
+ *  - 8890: one range invalidation without blocking after a map and after
+ *    an unmap, as Samsung's driver does, instead of blocking the sysmmu
+ *    once per page;
+ *  - 8890: the DMA API hands out I/O virtual addresses from Samsung's
+ *    window 0x10000000-0xCFFFFFFF only;
+ *  - debugfs: exynos-sysmmu/<device>, state and registers, read-only.
  */
+
 
 #ifdef CONFIG_EXYNOS_IOMMU_DEBUG
 #define DEBUG
 #endif
 
 #include <linux/clk.h>
+#include <linux/debugfs.h>
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/io.h>
@@ -20,7 +38,10 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/ratelimit.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 
 #include "dma-iommu.h"
 #include "iommu-pages.h"
@@ -164,7 +185,21 @@ static u32 lv2ent_offset(sysmmu_iova_t iova)
 
 /* v5.x registers */
 #define REG_V5_FAULT_AR_VA	0x070
+#define REG_V5_FAULT_AR_INFO	0x078	/* HERO2: AxID [15:0], AxLEN [19:16] */
 #define REG_V5_FAULT_AW_VA	0x080
+#define REG_V5_FAULT_AW_INFO	0x088
+
+/*
+ * HERO2: fault handling limits.  A master that goes on reading an address
+ * without a mapping faults again as soon as the sysmmu is unblocked, in
+ * the worst case in every bus cycle.  After SYSMMU_FAULT_BURST faults
+ * within SYSMMU_FAULT_WINDOW the interrupt is left pending and masked for
+ * SYSMMU_FAULT_HOLD: the sysmmu stays blocked (its master waits), the CPU
+ * is free.
+ */
+#define SYSMMU_FAULT_BURST	8
+#define SYSMMU_FAULT_WINDOW	HZ
+#define SYSMMU_FAULT_HOLD	HZ
 
 /* v7.x registers */
 #define REG_V7_CAPA0		0x870
@@ -258,6 +293,24 @@ struct exynos_iommu_domain {
 struct sysmmu_drvdata;
 
 /*
+ * HERO2: what depends on the SoC and not on the version register.
+ */
+struct sysmmu_soc_data {
+	const char *name;
+	/*
+	 * TLB invalidation by range, without blocking, once per map and
+	 * once per unmap operation (Samsung: sysmmu 5.1 and later).
+	 */
+	bool range_inv;
+	/*
+	 * I/O virtual addresses the DMA API may hand out: [iova_start,
+	 * iova_end).  Nothing is restricted if iova_end is 0.
+	 */
+	sysmmu_iova_t iova_start;
+	sysmmu_iova_t iova_end;
+};
+
+/*
  * SysMMU version specific data. Contains offsets for the registers which can
  * be found in different SysMMU variants, but have different offset values.
  * Also contains version specific callbacks to abstract the hardware.
@@ -303,6 +356,20 @@ struct sysmmu_drvdata {
 
 	struct iommu_device iommu;	/* IOMMU core handle */
 	const struct sysmmu_variant *variant; /* version specific data */
+	const struct sysmmu_soc_data *soc; /* HERO2: per compatible, or NULL */
+	bool keep_clocks;		/* HERO2: clocks are never gated */
+
+	/* HERO2: fault bookkeeping, under @lock */
+	int irq;
+	unsigned long fault_total;	/* interrupts with a status bit */
+	unsigned long fault_holds;	/* times the interrupt was masked */
+	unsigned long fault_window;	/* jiffies: start of the burst window */
+	unsigned int fault_burst;	/* faults in the window */
+	bool fault_hold;		/* interrupt masked, sysmmu blocked */
+	bool enable_logged;		/* HERO2: first enable was printed */
+	u32 fault_last_status;
+	sysmmu_iova_t fault_last_addr;
+	struct delayed_work fault_work;	/* ends a hold */
 
 	/* v7 fields */
 	bool has_vcr;			/* virtual machine control register */
@@ -527,8 +594,10 @@ static void __sysmmu_get_version(struct sysmmu_drvdata *data)
 	else
 		data->version = MMU_RAW_VER(ver);
 
-	dev_dbg(data->sysmmu, "hardware version: %d.%d\n",
-		MMU_MAJ_VER(data->version), MMU_MIN_VER(data->version));
+	/* HERO2: was dev_dbg(); the raw value tells the instances apart */
+	dev_info(data->sysmmu, "hardware version %d.%d (version register %#x)%s\n",
+		 MMU_MAJ_VER(data->version), MMU_MIN_VER(data->version), ver,
+		 data->keep_clocks ? ", clocks kept on" : "");
 
 	if (MMU_MAJ_VER(data->version) < 5) {
 		data->variant = &sysmmu_v1_variant;
@@ -546,60 +615,134 @@ static void __sysmmu_get_version(struct sysmmu_drvdata *data)
 	__sysmmu_disable_clocks(data);
 }
 
+/* HERO2: all of it at error level and rate-limited by the caller */
 static void show_fault_information(struct sysmmu_drvdata *data,
-				   const struct sysmmu_fault *fault)
+				   const struct sysmmu_fault *fault, u32 status)
 {
 	sysmmu_pte_t *ent;
 
-	dev_err(data->sysmmu, "%s: [%s] %s FAULT occurred at %#x\n",
-		dev_name(data->master),
+	dev_err(data->sysmmu, "%s: [%s] %s FAULT occurred at %#x (status %#x, fault %lu%s)\n",
+		data->master ? dev_name(data->master) : "no master",
 		fault->type == IOMMU_FAULT_READ ? "READ" : "WRITE",
-		fault->name, fault->addr);
-	dev_dbg(data->sysmmu, "Page table base: %pa\n", &data->pgtable);
+		fault->name, fault->addr, status, data->fault_total,
+		data->active ? "" : ", sysmmu not enabled");
+	if (data->variant == &sysmmu_v5_variant) {
+		u32 info = readl(data->sfrbase +
+				 (fault->type == IOMMU_FAULT_READ ?
+				  REG_V5_FAULT_AR_INFO : REG_V5_FAULT_AW_INFO));
+
+		dev_err(data->sysmmu, "\tAxID %#x AxLEN %#x\n", info & 0xffff,
+			(info >> 16) & 0xf);
+	}
+	/* no domain, no table (mainline looked at physical address 0 then) */
+	if (!data->domain || !data->pgtable)
+		return;
 	ent = section_entry(phys_to_virt(data->pgtable), fault->addr);
-	dev_dbg(data->sysmmu, "\tLv1 entry: %#x\n", *ent);
+	dev_err(data->sysmmu, "\tPage table base %pa, Lv1 entry %#x\n",
+		&data->pgtable, *ent);
 	if (lv1ent_page(ent)) {
 		ent = page_entry(ent, fault->addr);
-		dev_dbg(data->sysmmu, "\t Lv2 entry: %#x\n", *ent);
+		dev_err(data->sysmmu, "\tLv2 entry %#x\n", *ent);
 	}
 }
 
+/* HERO2: end of a hold, see SYSMMU_FAULT_BURST */
+static void exynos_sysmmu_fault_release(struct work_struct *work)
+{
+	struct sysmmu_drvdata *data = container_of(to_delayed_work(work),
+					struct sysmmu_drvdata, fault_work);
+	unsigned long flags;
+
+	spin_lock_irqsave(&data->lock, flags);
+	data->fault_hold = false;
+	data->fault_window = jiffies;
+	data->fault_burst = 0;
+	if (data->active) {
+		clk_enable(data->clk_master);
+		writel(readl(SYSMMU_REG(data, int_status)),
+		       SYSMMU_REG(data, int_clear));
+		sysmmu_unblock(data);
+		clk_disable(data->clk_master);
+	}
+	spin_unlock_irqrestore(&data->lock, flags);
+
+	enable_irq(data->irq);
+}
+
+/*
+ * HERO2: mainline panics here unless the master has a fault handler that
+ * returns 0.  A fault of a display or camera master is a wrong picture,
+ * not a reason to stop the phone: log it (rate-limited), tell the master's
+ * handler if there is one, clear and unblock, and throttle a master that
+ * faults continuously.  Also: an interrupt without a status bit is not a
+ * fault (mainline: __ffs(0)), and a sysmmu that is not enabled is never
+ * "unblocked", because that write is the one that switches translation on.
+ */
 static irqreturn_t exynos_sysmmu_irq(int irq, void *dev_id)
 {
+	static DEFINE_RATELIMIT_STATE(rs, 10 * HZ, 4);
 	struct sysmmu_drvdata *data = dev_id;
 	unsigned int itype;
 	struct sysmmu_fault fault;
-	int ret = -ENOSYS;
-
-	WARN_ON(!data->active);
+	irqreturn_t ret = IRQ_HANDLED;
+	u32 status;
 
 	spin_lock(&data->lock);
 	clk_enable(data->clk_master);
 
-	itype = __ffs(readl(SYSMMU_REG(data, int_status)));
-	ret = data->variant->get_fault_info(data, itype, &fault);
-	if (ret) {
-		dev_err(data->sysmmu, "Unhandled interrupt bit %u\n", itype);
+	status = readl(SYSMMU_REG(data, int_status));
+	if (!status) {
+		if (__ratelimit(&rs))
+			dev_warn(data->sysmmu, "interrupt without a status bit\n");
+		ret = IRQ_NONE;
 		goto out;
 	}
-	show_fault_information(data, &fault);
 
-	if (data->domain) {
-		ret = report_iommu_fault(&data->domain->domain, data->master,
-					 fault.addr, fault.type);
+	itype = __ffs(status);
+	data->fault_total++;
+	data->fault_last_status = status;
+
+	if (data->variant->get_fault_info(data, itype, &fault)) {
+		if (__ratelimit(&rs))
+			dev_err(data->sysmmu, "Unhandled interrupt bit %u (status %#x)\n",
+				itype, status);
+	} else {
+		data->fault_last_addr = fault.addr;
+		if (__ratelimit(&rs))
+			show_fault_information(data, &fault, status);
+		if (data->domain && data->master)
+			report_iommu_fault(&data->domain->domain, data->master,
+					   fault.addr, fault.type);
 	}
-	if (ret)
-		panic("Unrecoverable System MMU Fault!");
 
-out:
-	writel(1 << itype, SYSMMU_REG(data, int_clear));
+	if (time_after(jiffies, data->fault_window + SYSMMU_FAULT_WINDOW)) {
+		data->fault_window = jiffies;
+		data->fault_burst = 0;
+	}
+
+	if (data->active && ++data->fault_burst > SYSMMU_FAULT_BURST) {
+		/* stays pending and blocked until the work has run */
+		data->fault_hold = true;
+		data->fault_holds++;
+		disable_irq_nosync(irq);
+		schedule_delayed_work(&data->fault_work, SYSMMU_FAULT_HOLD);
+		if (__ratelimit(&rs))
+			dev_err(data->sysmmu, "%s keeps faulting: blocked for %u ms\n",
+				data->master ? dev_name(data->master) : "no master",
+				jiffies_to_msecs(SYSMMU_FAULT_HOLD));
+		goto out;
+	}
+
+	writel(BIT(itype), SYSMMU_REG(data, int_clear));
 
 	/* SysMMU is in blocked state when interrupt occurred */
-	sysmmu_unblock(data);
+	if (data->active)
+		sysmmu_unblock(data);
+out:
 	clk_disable(data->clk_master);
 	spin_unlock(&data->lock);
 
-	return IRQ_HANDLED;
+	return ret;
 }
 
 static void __sysmmu_disable(struct sysmmu_drvdata *data)
@@ -648,6 +791,7 @@ static void __sysmmu_enable_vid(struct sysmmu_drvdata *data)
 static void __sysmmu_enable(struct sysmmu_drvdata *data)
 {
 	unsigned long flags;
+	u32 cfg;
 
 	__sysmmu_enable_clocks(data);
 
@@ -658,7 +802,17 @@ static void __sysmmu_enable(struct sysmmu_drvdata *data)
 	__sysmmu_enable_vid(data);
 	writel(CTRL_ENABLE, data->sfrbase + REG_MMU_CTRL);
 	data->active = true;
+	cfg = readl(data->sfrbase + REG_MMU_CFG);
 	spin_unlock_irqrestore(&data->lock, flags);
+
+	/* HERO2: once, for the log of a first run */
+	if (!data->enable_logged) {
+		data->enable_logged = true;
+		dev_info(data->sysmmu, "translating for %s, page table %pa, CFG %#x\n",
+			 data->master ? dev_name(data->master) : "no master",
+			 &data->pgtable, cfg);
+	}
+
 
 	/*
 	 * SYSMMU driver keeps master's clock enabled only for the short
@@ -669,10 +823,21 @@ static void __sysmmu_enable(struct sysmmu_drvdata *data)
 	clk_disable(data->clk_master);
 }
 
+static bool sysmmu_range_inv(struct sysmmu_drvdata *data);
+
 static void sysmmu_tlb_invalidate_flpdcache(struct sysmmu_drvdata *data,
 					    sysmmu_iova_t iova)
 {
 	unsigned long flags;
+
+	/*
+	 * HERO2: the range invalidation that follows every map
+	 * (iotlb_sync_map) is what Samsung's driver uses for this, see the
+	 * comment in its iovmm_map().
+	 */
+	if (sysmmu_range_inv(data))
+		return;
+
 
 	spin_lock_irqsave(&data->lock, flags);
 	if (data->active && data->version >= MAKE_MMU_VER(3, 3)) {
@@ -689,10 +854,41 @@ static void sysmmu_tlb_invalidate_flpdcache(struct sysmmu_drvdata *data,
 	spin_unlock_irqrestore(&data->lock, flags);
 }
 
+/* HERO2 */
+static bool sysmmu_range_inv(struct sysmmu_drvdata *data)
+{
+	return data->soc && data->soc->range_inv;
+}
+
+/*
+ * HERO2: what Samsung's __sysmmu_tlb_invalidate() does on a sysmmu 5.1 or
+ * later: start, end (last byte), go; the sysmmu is not blocked for it.
+ */
+static void sysmmu_tlb_invalidate_range(struct sysmmu_drvdata *data,
+					sysmmu_iova_t iova, size_t size)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&data->lock, flags);
+	if (data->active) {
+		clk_enable(data->clk_master);
+		writel(iova & SPAGE_MASK, SYSMMU_REG(data, flush_start));
+		writel(iova + (sysmmu_iova_t)(size - 1),
+		       SYSMMU_REG(data, flush_end));
+		writel(0x1, SYSMMU_REG(data, flush_range));
+		clk_disable(data->clk_master);
+	}
+	spin_unlock_irqrestore(&data->lock, flags);
+}
+
 static void sysmmu_tlb_invalidate_entry(struct sysmmu_drvdata *data,
 					sysmmu_iova_t iova, size_t size)
 {
 	unsigned long flags;
+
+	/* HERO2: done once for the whole operation, in iotlb_sync */
+	if (sysmmu_range_inv(data))
+		return;
 
 	spin_lock_irqsave(&data->lock, flags);
 	if (data->active) {
@@ -724,6 +920,70 @@ static void sysmmu_tlb_invalidate_entry(struct sysmmu_drvdata *data,
 
 static const struct iommu_ops exynos_iommu_ops;
 
+/*
+ * HERO2: /sys/kernel/debug/exynos-sysmmu/<device>.  Reads only; the
+ * registers are read while the sysmmu is enabled or its clocks are kept
+ * on, otherwise they may be without clock or power.
+ */
+static struct dentry *sysmmu_debugfs_root;
+
+static int sysmmu_debugfs_show(struct seq_file *s, void *unused)
+{
+	struct sysmmu_drvdata *data = s->private;
+	unsigned long flags;
+
+	spin_lock_irqsave(&data->lock, flags);
+
+	seq_printf(s, "master: %s\n",
+		   data->master ? dev_name(data->master) : "none");
+	seq_printf(s, "version: %d.%d\n", MMU_MAJ_VER(data->version),
+		   MMU_MIN_VER(data->version));
+	seq_printf(s, "enabled: %d\n", data->active);
+	seq_printf(s, "domain: %s\n", data->domain ? "attached" : "none");
+	seq_printf(s, "page table: %pa\n", &data->pgtable);
+	seq_printf(s, "clocks kept on: %d\n", data->keep_clocks);
+	seq_printf(s, "faults: %lu, last status %#x at %#x\n",
+		   data->fault_total, data->fault_last_status,
+		   data->fault_last_addr);
+	seq_printf(s, "fault holds: %lu, held now: %d\n", data->fault_holds,
+		   data->fault_hold);
+
+	if (data->active || data->keep_clocks) {
+		clk_enable(data->clk_master);
+		seq_printf(s, "CTRL (0x000): %#x\n",
+			   readl(data->sfrbase + REG_MMU_CTRL));
+		seq_printf(s, "CFG (0x004): %#x\n",
+			   readl(data->sfrbase + REG_MMU_CFG));
+		seq_printf(s, "STATUS (0x008): %#x\n",
+			   readl(data->sfrbase + REG_MMU_STATUS));
+		seq_printf(s, "VERSION (0x034): %#x\n",
+			   readl(data->sfrbase + REG_MMU_VERSION));
+		seq_printf(s, "PT_BASE (%#x): %#x\n", data->variant->pt_base,
+			   readl(SYSMMU_REG(data, pt_base)));
+		seq_printf(s, "INT_STATUS (%#x): %#x\n",
+			   data->variant->int_status,
+			   readl(SYSMMU_REG(data, int_status)));
+		if (data->variant == &sysmmu_v5_variant) {
+			seq_printf(s, "FAULT_AR_VA (0x070): %#x\n",
+				   readl(data->sfrbase + REG_V5_FAULT_AR_VA));
+			seq_printf(s, "FAULT_AR_INFO (0x078): %#x\n",
+				   readl(data->sfrbase + REG_V5_FAULT_AR_INFO));
+			seq_printf(s, "FAULT_AW_VA (0x080): %#x\n",
+				   readl(data->sfrbase + REG_V5_FAULT_AW_VA));
+			seq_printf(s, "FAULT_AW_INFO (0x088): %#x\n",
+				   readl(data->sfrbase + REG_V5_FAULT_AW_INFO));
+		}
+		clk_disable(data->clk_master);
+	} else {
+		seq_puts(s, "registers: not read, the sysmmu is not enabled\n");
+	}
+
+	spin_unlock_irqrestore(&data->lock, flags);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(sysmmu_debugfs);
+
 static int exynos_sysmmu_probe(struct platform_device *pdev)
 {
 	int irq, ret;
@@ -743,13 +1003,6 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq <= 0)
 		return irq;
-
-	ret = devm_request_irq(dev, irq, exynos_sysmmu_irq, 0,
-				dev_name(dev), data);
-	if (ret) {
-		dev_err(dev, "Unable to register handler of irq %d\n", irq);
-		return ret;
-	}
 
 	data->clk = devm_clk_get_optional(dev, "sysmmu");
 	if (IS_ERR(data->clk))
@@ -774,10 +1027,43 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
 
 	data->sysmmu = dev;
 	spin_lock_init(&data->lock);
+	data->irq = irq;
+	data->fault_window = jiffies;
+	INIT_DELAYED_WORK(&data->fault_work, exynos_sysmmu_fault_release);
+
+
+	/*
+	 * HERO2: a sysmmu whose master is already doing DMA when the kernel
+	 * starts (the display of the boot loader) sits in that master's data
+	 * path even while it does not translate.  Its clocks, and the bus
+	 * clocks above them, must not be gated by the enable/disable pairs
+	 * of this driver: the first one would be the version read below.
+	 * Take them once and keep them, also if this probe fails later on.
+	 * (Samsung's kernel never gates them either: its "aclk" is the bus
+	 * clock mux of the block, the leaf gates run in automatic mode.)
+	 */
+	data->soc = of_device_get_match_data(dev);
+	data->keep_clocks = of_property_read_bool(dev->of_node,
+						  "hero2,keep-clocks-on");
+	if (data->keep_clocks)
+		__sysmmu_enable_clocks(data);
 
 	__sysmmu_get_version(data);
 
+	/*
+	 * HERO2: mainline requests the interrupt before the lock, the
+	 * device and the register layout it needs are set; an interrupt
+	 * left pending by the boot loader would be handled without them.
+	 */
+	ret = devm_request_irq(dev, irq, exynos_sysmmu_irq, 0,
+				dev_name(dev), data);
+	if (ret) {
+		dev_err(dev, "Unable to register handler of irq %d\n", irq);
+		return ret;
+	}
+
 	ret = iommu_device_sysfs_add(&data->iommu, &pdev->dev, NULL,
+
 				     dev_name(data->sysmmu));
 	if (ret)
 		return ret;
@@ -813,11 +1099,33 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
 
 	pm_runtime_enable(dev);
 
+	/*
+	 * HERO2: a sysmmu follows its master through a runtime PM device
+	 * link: it translates while the master is resumed.  The PM core does
+	 * not follow the links of a device whose runtime PM is IRQ safe, and
+	 * the PL330 DMA controller behind the audio sysmmu is such a device:
+	 * its sysmmu would never be switched on, while the DMA API hands the
+	 * driver I/O virtual addresses.  With this property the sysmmu is
+	 * resumed here and stays so; it translates from the moment a domain
+	 * is attached.  (Nothing is written before that: an Exynos 8890 audio
+	 * sysmmu is found with CTRL = 3, "disabled, transactions blocked" in
+	 * Samsung's driver, and stays like that until its master appears.)
+	 */
+	if (of_property_read_bool(dev->of_node, "hero2,always-on"))
+		pm_runtime_get_sync(dev);
+
 	ret = iommu_device_register(&data->iommu, &exynos_iommu_ops, dev);
 	if (ret)
 		goto err_dma_set_mask;
 
+	/* HERO2 */
+	if (!sysmmu_debugfs_root)
+		sysmmu_debugfs_root = debugfs_create_dir("exynos-sysmmu", NULL);
+	debugfs_create_file(dev_name(dev), 0400, sysmmu_debugfs_root, data,
+			    &sysmmu_debugfs_fops);
+
 	return 0;
+
 
 err_dma_set_mask:
 	iommu_device_sysfs_remove(&data->iommu);
@@ -866,8 +1174,23 @@ static const struct dev_pm_ops sysmmu_pm_ops = {
 				pm_runtime_force_resume)
 };
 
+/* HERO2 */
+static const struct sysmmu_soc_data exynos8890_sysmmu_data = {
+	.name = "exynos8890",
+	.range_inv = true,
+	.iova_start = 0x10000000,
+	.iova_end = 0xd0000000,
+
+
+};
+
 static const struct of_device_id sysmmu_of_match[] = {
+	{
+		.compatible	= "samsung,exynos8890-sysmmu",
+		.data		= &exynos8890_sysmmu_data,
+	},
 	{ .compatible	= "samsung,exynos-sysmmu", },
+
 	{ },
 };
 
@@ -1290,6 +1613,56 @@ static void exynos_iommu_tlb_invalidate_entry(struct exynos_iommu_domain *domain
 	spin_unlock_irqrestore(&domain->lock, flags);
 }
 
+/*
+ * HERO2: range invalidation on the sysmmus that do it (range_inv).
+ *
+ * Mainline invalidates page by page while unmapping, and blocks the sysmmu
+ * for each page: with a master that is reading all the time (DECON) that
+ * is up to some thousand stalls of its read channel per buffer, and when
+ * the block does not take within 120 polls the invalidation is skipped
+ * without a word.  It does not invalidate after a map at all, apart from
+ * the first level cache when a second level table is new.  Samsung's
+ * driver for this hardware invalidates the range after every map and
+ * every unmap, without blocking.
+ */
+static void exynos_iommu_tlb_invalidate_range(struct exynos_iommu_domain *domain,
+					      unsigned long iova, size_t size)
+{
+	struct sysmmu_drvdata *data;
+	unsigned long flags;
+
+	if (!size)
+		return;
+
+	spin_lock_irqsave(&domain->lock, flags);
+
+	list_for_each_entry(data, &domain->clients, domain_node)
+		if (sysmmu_range_inv(data))
+			sysmmu_tlb_invalidate_range(data, iova, size);
+
+	spin_unlock_irqrestore(&domain->lock, flags);
+}
+
+static int exynos_iommu_iotlb_sync_map(struct iommu_domain *iommu_domain,
+				       unsigned long iova, size_t size)
+{
+	exynos_iommu_tlb_invalidate_range(to_exynos_domain(iommu_domain),
+					  iova, size);
+	return 0;
+}
+
+static void exynos_iommu_iotlb_sync(struct iommu_domain *iommu_domain,
+				    struct iommu_iotlb_gather *gather)
+{
+	/* nothing gathered: start is ULONG_MAX, end is 0 */
+	if (gather->start > gather->end)
+		return;
+
+	exynos_iommu_tlb_invalidate_range(to_exynos_domain(iommu_domain),
+					  gather->start,
+					  gather->end - gather->start + 1);
+}
+
 static size_t exynos_iommu_unmap(struct iommu_domain *iommu_domain,
 				 unsigned long l_iova, size_t size, size_t count,
 				 struct iommu_iotlb_gather *gather)
@@ -1359,6 +1732,8 @@ done:
 	spin_unlock_irqrestore(&domain->pgtablelock, flags);
 
 	exynos_iommu_tlb_invalidate_entry(domain, iova, size);
+	/* HERO2: for the sysmmus that invalidate by range, at the end */
+	iommu_iotlb_gather_add_range(gather, iova, size);
 
 	return size;
 err:
@@ -1435,6 +1810,53 @@ static void exynos_iommu_release_device(struct device *dev)
 		device_link_del(data->link);
 }
 
+/*
+ * HERO2: Samsung's I/O virtual memory manager for these sysmmus hands out
+ * addresses from 0x10000000 to 0xD0000000 only (IOVA_START_V6,
+ * IOVM_SIZE_V6 in its exynos-iovmm.c), for every master.  The page table
+ * covers 4 GiB and iommu-dma allocates from the top down, so without a
+ * limit the first buffers would sit just below 4 GiB, where no master of
+ * this SoC has ever been given an address by the stock kernel (and where
+ * the camera processor's firmware has its own registers).  Keep to the
+ * window: everything outside is reserved for the allocator.  Firmware
+ * regions that have to be mapped 1:1 ("iommu-addresses" of a
+ * reserved-memory node, e.g. the boot loader's frame buffer) are not
+ * affected, they are mapped where they are.
+ */
+static void exynos_iommu_get_resv_regions(struct device *dev,
+					  struct list_head *head)
+{
+	struct exynos_iommu_owner *owner = dev_iommu_priv_get(dev);
+	const struct sysmmu_soc_data *soc = NULL;
+	struct iommu_resv_region *region;
+	struct sysmmu_drvdata *data;
+
+	iommu_dma_get_resv_regions(dev, head);
+
+	if (!owner)
+		return;
+
+	list_for_each_entry(data, &owner->controllers, owner_node)
+		if (data->soc && data->soc->iova_end)
+			soc = data->soc;
+	if (!soc)
+		return;
+
+	if (soc->iova_start) {
+		region = iommu_alloc_resv_region(0, soc->iova_start, 0,
+						 IOMMU_RESV_RESERVED,
+						 GFP_KERNEL);
+		if (region)
+			list_add_tail(&region->list, head);
+	}
+
+	region = iommu_alloc_resv_region(soc->iova_end,
+					 (1ULL << 32) - soc->iova_end, 0,
+					 IOMMU_RESV_RESERVED, GFP_KERNEL);
+	if (region)
+		list_add_tail(&region->list, head);
+}
+
 static int exynos_iommu_of_xlate(struct device *dev,
 				 const struct of_phandle_args *spec)
 {
@@ -1477,12 +1899,14 @@ static const struct iommu_ops exynos_iommu_ops = {
 	.device_group = generic_device_group,
 	.probe_device = exynos_iommu_probe_device,
 	.release_device = exynos_iommu_release_device,
-	.get_resv_regions = iommu_dma_get_resv_regions,
+	.get_resv_regions = exynos_iommu_get_resv_regions,
 	.of_xlate = exynos_iommu_of_xlate,
 	.default_domain_ops = &(const struct iommu_domain_ops) {
 		.attach_dev	= exynos_iommu_attach_device,
 		.map_pages	= exynos_iommu_map,
 		.unmap_pages	= exynos_iommu_unmap,
+		.iotlb_sync_map	= exynos_iommu_iotlb_sync_map,
+		.iotlb_sync	= exynos_iommu_iotlb_sync,
 		.iova_to_phys	= exynos_iommu_iova_to_phys,
 		.free		= exynos_iommu_domain_free,
 	}

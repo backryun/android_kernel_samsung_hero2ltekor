@@ -17,6 +17,7 @@ properties:
     enum:
       - google,gs101-ufs-phy
       - samsung,exynos7-ufs-phy
+      - samsung,exynos8890-ufs-phy
       - samsung,exynosautov9-ufs-phy
       - samsung,exynosautov920-ufs-phy
       - tesla,fsd-ufs-phy
@@ -81,7 +82,34 @@ allOf:
             - const: rx0_symbol_clk
             - const: tx0_symbol_clk
 
-    else:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: samsung,exynos8890-ufs-phy
+
+    then:
+      properties:
+        clocks:
+          items:
+            - description: symbol clock for output symbol (tx0 symbol clock)
+            - description: symbol clock for input symbol (rx0 symbol clock)
+
+        clock-names:
+          items:
+            - const: tx0_symbol_clk
+            - const: rx0_symbol_clk
+
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              enum:
+                - samsung,exynos7-ufs-phy
+                - samsung,exynos8890-ufs-phy
+
+    then:
       properties:
         clocks:
           items:

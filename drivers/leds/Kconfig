@@ -793,6 +793,22 @@ config LEDS_MAX77705
 	help
 	  LED driver for MAX77705 PMIC from Maxim Integrated.
 
+config LEDS_MAX77854
+	tristate "LED support for Maxim MAX77854 PMIC"
+	depends on MFD_MAX77854
+	depends on LEDS_CLASS
+	help
+	  RGB notification LED of the Maxim MAX77854 (Galaxy S7).
+
+config LEDS_S2MPB02
+	tristate "Flash LED support for Samsung S2MPB02 sub-PMIC"
+	depends on REGULATOR_S2MPB02 && VIDEO_EXYNOS_FIMC_IS2
+	help
+	  Rear camera flash LED of the Samsung S2MPB02 (Galaxy S7). Sets the
+	  flash and pre-flash currents that the ISP firmware fires through
+	  the flash pins, and gives the camera HAL Samsung's torch files in
+	  /sys/class/camera/flash.
+
 config LEDS_MAX8997
 	tristate "LED support for MAX8997 PMIC"
 	depends on LEDS_CLASS && MFD_MAX8997

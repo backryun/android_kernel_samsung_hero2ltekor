@@ -1,0 +1,45 @@
+#
+# (C) COPYRIGHT 2012-2013, 2017 ARM Limited. All rights reserved.
+#
+# This program is free software and is provided to you under the terms of the
+# GNU General Public License version 2 as published by the Free Software
+# Foundation, and any use by you of this program is subject to the terms
+# of such GNU licence.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, you can access it online at
+# http://www.gnu.org/licenses/gpl-2.0.html.
+#
+# SPDX-License-Identifier: GPL-2.0
+#
+#
+
+
+
+# Add your platform specific Kconfig file here
+#
+# "drivers/gpu/arm/midgard/platform/xxx/Kconfig"
+#
+# Where xxx is the platform name is the name set in MALI_PLATFORM_NAME
+#
+
+
+config MALI_EXYNOS8890_OSC_CLOCK
+	bool "Exynos 8890: run the GPU from the 26 MHz oscillator"
+	depends on MALI_MIDGARD && MALI_PLATFORM_NAME = "exynos8890"
+	default n
+	help
+	  Debug fallback for a first power-up. The exynos8890 platform code
+	  leaves the GPU clock as the boot loader set it. With this option it
+	  switches the PLL user mux of the G3D clock block to the 26 MHz
+	  oscillator at probe instead, so that the GPU runs (very slowly) at a
+	  frequency that is safe for any voltage the boot loader may have
+	  left. The same switch exists as the boot parameter
+	  mali_kbase.exynos8890_osc_clock=1.
+
+	  If unsure, say N.

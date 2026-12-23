@@ -127,6 +127,11 @@ static int s3fwrn5_nci_post_setup(struct nci_dev *ndev)
 	struct s3fwrn5_info *info = nci_get_drvdata(ndev);
 	int ret;
 
+	dev_info(&ndev->nfc_dev->dev,
+		 "NCI version 0x%02x, manufacturer 0x%02x, firmware version 0x%08x\n",
+		 ndev->nci_ver, ndev->manufact_id,
+		 ndev->manufact_specific_info);
+
 	if (s3fwrn5_firmware_init(info)) {
 		//skip bootloader mode
 		return 0;

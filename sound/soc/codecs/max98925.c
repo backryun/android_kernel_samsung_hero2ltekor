@@ -97,7 +97,7 @@ static const struct snd_kcontrol_new max98925_dai_sel_mux =
 static int max98925_dac_event(struct snd_soc_dapm_widget *w,
 		struct snd_kcontrol *kcontrol, int event)
 {
-	struct snd_soc_component *component = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
 	struct max98925_priv *max98925 = snd_soc_component_get_drvdata(component);
 
 	switch (event) {
@@ -517,6 +517,14 @@ static int max98925_probe(struct snd_soc_component *component)
 
 	max98925->component = component;
 	regmap_write(max98925->regmap, MAX98925_GLOBAL_ENABLE, 0x00);
+	/*
+	 * The chip has no reset line: without a power cycle it still has
+	 * what was written before this kernel started, while the register
+	 * cache starts from the reset values.  Make both true for the block
+	 * enables and for the gain (speaker gain 0, left input).
+	 */
+	regmap_write(max98925->regmap, MAX98925_BLOCK_ENABLE, 0x00);
+	regmap_write(max98925->regmap, MAX98925_GAIN, 0x00);
 	/* It's not the default but we need to set DAI_DLY */
 	regmap_write(max98925->regmap,
 			MAX98925_FORMAT, M98925_DAI_DLY_MASK);
@@ -598,7 +606,13 @@ static int max98925_i2c_probe(struct i2c_client *i2c)
 		return ret;
 	}
 
-	if ((reg != MAX98925_VERSION) && (reg != MAX98925_VERSION1)) {
+	switch (reg) {
+	case MAX98925_VERSION:
+	case MAX98925_VERSION1:
+	case MAX98506_VERSION:
+	case MAX98506_VERSION1:
+		break;
+	default:
 		ret = -ENODEV;
 		dev_err(&i2c->dev, "Invalid revision (%d 0x%02X)\n",
 			ret, reg);
@@ -618,6 +632,7 @@ static int max98925_i2c_probe(struct i2c_client *i2c)
 
 static const struct i2c_device_id max98925_i2c_id[] = {
 	{ "max98925" },
+	{ "max98506" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, max98925_i2c_id);
@@ -625,6 +640,7 @@ MODULE_DEVICE_TABLE(i2c, max98925_i2c_id);
 #ifdef CONFIG_OF
 static const struct of_device_id max98925_of_match[] = {
 	{ .compatible = "maxim,max98925", },
+	{ .compatible = "maxim,max98506", },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, max98925_of_match);

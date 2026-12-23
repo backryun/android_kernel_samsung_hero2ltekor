@@ -444,7 +444,7 @@ config BATTERY_MAX17042
 	  multi-function devices that include fuel gauages that are compatible
 	  with MAX17042.
 	  Supported devices: max8966, max8997, max17042, max17047, max17050,
-	  max17055, max77693, max77849.
+	  max17055, max77693, max77849, max77854.
 
 	  Driver can be build as a module (max17042_battery).
 
@@ -619,6 +619,30 @@ config CHARGER_MAX77705
 	depends on MFD_MAX77705
 	help
 	  Say Y to enable support for the Maxim MAX77705 battery charger.
+
+config CHARGER_MAX77854
+	tristate "Maxim MAX77854 charger (Galaxy S7)"
+	depends on I2C
+	select REGMAP_I2C
+	select REGMAP_IRQ
+	help
+	  Power supply for the charger of the Maxim MAX77854: whether an
+	  input is present, charging state and the programmed limits.
+	  Other drivers can switch charging off and lower the charge
+	  current and the float voltage below what the boot loader
+	  programmed, and set the input current limit up to a limit from
+	  the device tree.
+
+config BATTERY_HERO2
+	tristate "Samsung Galaxy S7 ac/usb supplies and charging protection"
+	depends on I2C && OF
+	depends on CHARGER_MAX77854 && EXTCON_MAX77854
+	help
+	  The "battery" platform device of the Galaxy S7 (hero) with the
+	  supplies "ac", "usb" and "hero-battery" Android expects, derived
+	  from the status registers of the MAX77854.  It also stops or
+	  slows down charging when the battery is too hot or too cold or
+	  has been charging for too long, with Samsung's limits.
 
 config CHARGER_MAX77976
 	tristate "Maxim MAX77976 battery charger driver"

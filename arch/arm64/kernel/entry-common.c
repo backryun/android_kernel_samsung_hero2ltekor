@@ -357,10 +357,58 @@ asmlinkage void noinstr el1t_64_error_handler(struct pt_regs *regs)
 	el1h_64_error_handler(regs);
 }
 
+#ifdef CONFIG_ARM64_TLB_CONFLICT_RETRY
+DEFINE_PER_CPU(unsigned long, tlb_conflict_count);
+DEFINE_PER_CPU(unsigned long, tlb_conflict_pc);
+DEFINE_PER_CPU(unsigned long, tlb_conflict_far);
+static DEFINE_PER_CPU(unsigned long, tlb_conflict_jiffies);
+static DEFINE_PER_CPU(unsigned int, tlb_conflict_streak);
+
+/*
+ * Count the aborts, and give up on a retry that does not get anywhere:
+ * the same PC over and over within a few ticks would otherwise be a silent
+ * lockup. The regular fault path then reports it.
+ */
+static __always_inline bool tlb_conflict_may_retry(unsigned long pc,
+						   unsigned long far)
+{
+	unsigned long now = jiffies;
+
+	__this_cpu_write(tlb_conflict_far, far);
+
+	__this_cpu_inc(tlb_conflict_count);
+	if (__this_cpu_read(tlb_conflict_pc) == pc &&
+	    now - __this_cpu_read(tlb_conflict_jiffies) <= 2) {
+		if (__this_cpu_inc_return(tlb_conflict_streak) > 10000)
+			return false;
+	} else {
+		__this_cpu_write(tlb_conflict_pc, pc);
+		__this_cpu_write(tlb_conflict_streak, 1);
+	}
+	__this_cpu_write(tlb_conflict_jiffies, now);
+	return true;
+}
+#endif
+
 static void noinstr el1_abort(struct pt_regs *regs, unsigned long esr)
 {
 	unsigned long far = read_sysreg(far_el1);
 	irqentry_state_t state;
+
+#ifdef CONFIG_ARM64_TLB_CONFLICT_RETRY
+	/*
+	 * Samsung Mongoose M1 raises TLB conflict aborts on valid mappings.
+	 * As Samsung's own kernel does, drop this CPU's TLB and retry, before
+	 * touching anything that could fault the same way.
+	 */
+	if ((esr & ESR_ELx_FSC) == ESR_ELx_FSC_TLBCONF &&
+	    tlb_conflict_may_retry(regs->pc, far)) {
+		__tlbi(vmalle1);
+		dsb(nsh);
+		isb();
+		return;
+	}
+#endif
 
 	state = enter_from_kernel_mode(regs);
 	local_daif_inherit(regs);

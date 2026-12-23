@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_EXYNOS_MFC
+	tristate "Samsung Exynos 8890 MFC v10.1 video codec (Samsung's driver)"
+	depends on V4L_MEM2MEM_DRIVERS
+	depends on VIDEO_DEV
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on VIDEO_SAMSUNG_S5P_MFC = n
+	select VIDEOBUF2_V4L2
+	select EXYNOS_MFC_V10
+	help
+	  Samsung's own driver for the Multi Format Codec of the Exynos 8890
+	  (Galaxy S7), taken from the vendor kernel and adapted. It keeps
+	  the interface the Exynos OMX components of Android expect (dma-buf
+	  on both queues, dynamic frame buffer handling, Samsung's control
+	  ids), which the mainline driver s5p-mfc does not offer.
+
+	  The firmware (mfc_fw.bin) is loaded at the first open.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called exynos-mfc.
+
+config EXYNOS_MFC_V10
+	bool

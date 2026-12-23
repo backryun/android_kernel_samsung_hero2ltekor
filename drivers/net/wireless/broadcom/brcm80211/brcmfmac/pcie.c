@@ -7,6 +7,8 @@
 #include <linux/module.h>
 #include <linux/firmware.h>
 #include <linux/pci.h>
+#include <linux/gpio/consumer.h>
+#include <linux/pm_wakeup.h>
 #include <linux/vmalloc.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
@@ -348,6 +350,9 @@ struct brcmf_pciedev_info {
 	bool mbdata_completed;
 	bool irq_allocated;
 	bool wowl_enabled;
+	struct gpio_desc *wake_gpio;
+	int wake_irq;
+	bool wake_armed;
 	u8 dma_idx_sz;
 	void *idxbuf;
 	u32 idxbuf_sz;
@@ -2436,6 +2441,86 @@ static const struct brcmf_pcie_drvdata drvdata[] = {
 /* Forward declaration for pci_match_id() call */
 static const struct pci_device_id brcmf_pcie_devid_table[];
 
+/*
+ * A chip whose firmware has no wake-on-WLAN commands can still wake the host
+ * with its "host wake" line while it stays associated.  The line is a GPIO
+ * here and not an "interrupts" property as for SDIO: an interrupt in the
+ * device tree node of a PCI device replaces its INTx interrupt.
+ *
+ * The interrupt is enabled only while the bus is in D3 for a system sleep.
+ * What the firmware has to deliver arrives after the resume, so the system
+ * is kept awake for a moment for the receivers to take it.
+ */
+#define BRCMF_PCIE_HOST_WAKE_HOLD_MS	500
+
+static irqreturn_t brcmf_pcie_host_wake_isr(int irq, void *arg)
+{
+	struct brcmf_pciedev_info *devinfo = arg;
+
+	pm_wakeup_event(&devinfo->pdev->dev, BRCMF_PCIE_HOST_WAKE_HOLD_MS);
+
+	return IRQ_HANDLED;
+}
+
+static void brcmf_pcie_host_wake_setup(struct brcmf_pciedev_info *devinfo,
+				       struct brcmf_bus *bus)
+{
+	struct device *dev = &devinfo->pdev->dev;
+	struct gpio_desc *gpio;
+	int irq, ret;
+
+	gpio = gpiod_get_optional(dev, "host-wake", GPIOD_IN);
+	if (IS_ERR_OR_NULL(gpio))
+		return;
+
+	irq = gpiod_to_irq(gpio);
+	ret = irq < 0 ? irq : irq_set_irq_type(irq, gpiod_is_active_low(gpio) ?
+					       IRQ_TYPE_EDGE_FALLING :
+					       IRQ_TYPE_EDGE_RISING);
+	if (!ret)
+		ret = request_threaded_irq(irq, NULL, brcmf_pcie_host_wake_isr,
+					   IRQF_ONESHOT | IRQF_NO_AUTOEN,
+					   "brcmf_host_wake", devinfo);
+	if (ret) {
+		brcmf_err(bus, "host wake line not usable (%d)\n", ret);
+		gpiod_put(gpio);
+		return;
+	}
+	devinfo->wake_gpio = gpio;
+	devinfo->wake_irq = irq;
+	bus->oob_wake = true;
+}
+
+static void brcmf_pcie_host_wake_release(struct brcmf_pciedev_info *devinfo,
+					 struct brcmf_bus *bus)
+{
+	if (!bus->oob_wake)
+		return;
+	free_irq(devinfo->wake_irq, devinfo);
+	gpiod_put(devinfo->wake_gpio);
+	devinfo->wake_gpio = NULL;
+	bus->oob_wake = false;
+}
+
+static void __maybe_unused
+brcmf_pcie_host_wake_arm(struct brcmf_pciedev_info *devinfo,
+				     struct brcmf_bus *bus, bool arm)
+{
+	if (!bus->oob_wake || devinfo->wake_armed == arm)
+		return;
+	if (arm && !device_may_wakeup(&devinfo->pdev->dev))
+		return;
+
+	if (arm) {
+		enable_irq(devinfo->wake_irq);
+		enable_irq_wake(devinfo->wake_irq);
+	} else {
+		disable_irq_wake(devinfo->wake_irq);
+		disable_irq(devinfo->wake_irq);
+	}
+	devinfo->wake_armed = arm;
+}
+
 static int
 brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
@@ -2516,6 +2601,7 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	bus->proto_type = BRCMF_PROTO_MSGBUF;
 	bus->chip = devinfo->coreid;
 	bus->wowl_supported = pci_pme_capable(pdev, PCI_D3hot);
+	brcmf_pcie_host_wake_setup(devinfo, bus);
 	bus->fwvid = drvdata[id->driver_data].vendor;
 	devinfo->fwseed = drvdata[id->driver_data].fw_seed;
 	dev_set_drvdata(&pdev->dev, bus);
@@ -2560,6 +2646,7 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 fail_brcmf:
 	brcmf_free(&devinfo->pdev->dev);
 fail_bus:
+	brcmf_pcie_host_wake_release(devinfo, bus);
 	kfree(bus->msgbuf);
 	kfree(bus);
 fail:
@@ -2598,6 +2685,7 @@ brcmf_pcie_remove(struct pci_dev *pdev)
 	brcmf_detach(&pdev->dev);
 	brcmf_free(&pdev->dev);
 
+	brcmf_pcie_host_wake_release(devinfo, bus);
 	kfree(bus->bus_priv.pcie);
 	kfree(bus->msgbuf->flowrings);
 	kfree(bus->msgbuf);
@@ -2649,6 +2737,7 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	}
 
 	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
+	brcmf_pcie_host_wake_arm(devinfo, bus, true);
 
 	return 0;
 }
@@ -2666,6 +2755,8 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	bus = dev_get_drvdata(dev);
 	devinfo = bus->bus_priv.pcie->devinfo;
 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
+
+	brcmf_pcie_host_wake_arm(devinfo, bus, false);
 
 	/* Check if device is still up and running, if so we are ready */
 	if (brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask) != 0) {

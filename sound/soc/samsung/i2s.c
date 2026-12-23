@@ -55,6 +55,12 @@ struct samsung_i2s_dai_data {
 };
 
 struct i2s_dai {
+	/*
+	 * Streams whose start trigger got as far as this DAI.  A start that
+	 * fails earlier (in the DMA driver, say) is followed by a stop that
+	 * must not touch the registers or drop a runtime PM reference.
+	 */
+	bool started[SNDRV_PCM_STREAM_LAST + 1];
 	/* Platform device for this DAI */
 	struct platform_device *pdev;
 
@@ -393,6 +399,21 @@ static inline int get_blc(struct i2s_dai *i2s)
 	}
 }
 
+/*
+ * Exynos 8890 (and 7420, according to Samsung's driver, whose mode values
+ * for transmit only, receive only and both are all 2 on these two SoCs):
+ * the block runs in "transmit and receive" mode only.
+ */
+static u32 i2s_fixup_txr(struct i2s_dai *i2s, u32 mod)
+{
+	int txr_off = i2s->priv->variant_regs->txr_off;
+
+	if (i2s->priv->quirks & QUIRK_TXRX_ONLY)
+		mod = (mod & ~(3 << txr_off)) | (2 << txr_off);
+
+	return mod;
+}
+
 /* TX channel control */
 static void i2s_txctrl(struct i2s_dai *i2s, int on)
 {
@@ -440,7 +461,7 @@ static void i2s_txctrl(struct i2s_dai *i2s, int on)
 			con &= ~CON_ACTIVE;
 	}
 
-	writel(mod, addr + I2SMOD);
+	writel(i2s_fixup_txr(i2s, mod), addr + I2SMOD);
 	writel(con, addr + I2SCON);
 }
 
@@ -471,7 +492,7 @@ static void i2s_rxctrl(struct i2s_dai *i2s, int on)
 			con &= ~CON_ACTIVE;
 	}
 
-	writel(mod, addr + I2SMOD);
+	writel(i2s_fixup_txr(i2s, mod), addr + I2SMOD);
 	writel(con, addr + I2SCON);
 }
 
@@ -954,8 +975,10 @@ static int i2s_trigger(struct snd_pcm_substream *substream,
 
 		if (config_setup(i2s)) {
 			spin_unlock_irqrestore(&priv->lock, flags);
+			pm_runtime_put(dai->dev);
 			return -EINVAL;
 		}
+		i2s->started[substream->stream] = true;
 
 		if (priv->fixup_late)
 			priv->fixup_late(substream, dai);
@@ -971,6 +994,12 @@ static int i2s_trigger(struct snd_pcm_substream *substream,
 	case SNDRV_PCM_TRIGGER_SUSPEND:
 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
 		spin_lock_irqsave(&priv->lock, flags);
+
+		if (!i2s->started[substream->stream]) {
+			spin_unlock_irqrestore(&priv->lock, flags);
+			break;
+		}
+		i2s->started[substream->stream] = false;
 
 		if (capture) {
 			i2s_rxctrl(i2s, 0);
@@ -1681,6 +1710,13 @@ static const struct samsung_i2s_dai_data i2sv7_dai_type __maybe_unused = {
 	.i2s_variant_regs = &i2sv7_regs,
 };
 
+static const struct samsung_i2s_dai_data exynos8890_dai_type __maybe_unused = {
+	.quirks = QUIRK_PRI_6CHAN | QUIRK_SEC_DAI | QUIRK_NEED_RSTCLR |
+			QUIRK_SUPPORTS_TDM | QUIRK_TXRX_ONLY,
+	.pcm_rates = SNDRV_PCM_RATE_8000_192000,
+	.i2s_variant_regs = &i2sv7_regs,
+};
+
 static const struct samsung_i2s_dai_data i2sv5_dai_type_i2s1 __maybe_unused = {
 	.quirks = QUIRK_PRI_6CHAN | QUIRK_NEED_RSTCLR,
 	.pcm_rates = SNDRV_PCM_RATE_8000_96000,
@@ -1721,6 +1757,9 @@ static const struct of_device_id exynos_i2s_match[] = {
 	}, {
 		.compatible = "samsung,exynos7-i2s1",
 		.data = &i2sv5_dai_type_i2s1,
+	}, {
+		.compatible = "samsung,exynos8890-i2s",
+		.data = &exynos8890_dai_type,
 	}, {
 		.compatible = "tesla,fsd-i2s",
 		.data = &fsd_dai_type,

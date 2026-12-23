@@ -83,6 +83,12 @@
 	 *  x21        primary_entry() .. start_kernel()        FDT pointer passed at boot in x0
 	 */
 SYM_CODE_START(primary_entry)
+#ifdef CONFIG_ARM64_REALIGN_IMAGE
+	adrp	x4, _text			// where the boot loader put us
+	tst	x4, #(MIN_KIMG_ALIGN - 1)
+	b.ne	realign_image			// comes back only if the MMU is on
+SYM_INNER_LABEL(primary_entry_in_place, SYM_L_LOCAL)
+#endif
 	bl	record_mmu_state
 	bl	preserve_boot_args
 
@@ -129,6 +135,67 @@ SYM_CODE_START(primary_entry)
 	bl	__cpu_setup			// initialise processor
 	b	__primary_switch
 SYM_CODE_END(primary_entry)
+
+#ifdef CONFIG_ARM64_REALIGN_IMAGE
+	/*
+	 * Some boot loaders place the image at a randomised, merely page
+	 * aligned address. Offsets that are not a multiple of the stack
+	 * alignment break the stack overflow detection, so move the image up
+	 * to the next 2 MiB boundary and enter it again. Only done with the
+	 * MMU off; x0-x3 are preserved. In: x4 = current address of _text.
+	 */
+SYM_CODE_START_LOCAL(realign_image)
+	mrs	x5, CurrentEL
+	cmp	x5, #CurrentEL_EL2
+	mrs	x5, sctlr_el1
+	b.ne	0f
+	mrs	x5, sctlr_el2
+0:	tbnz	x5, #0, 9f			// MMU on: leave it alone
+
+	add	x6, x4, #MIN_KIMG_ALIGN
+	sub	x6, x6, #1
+	and	x6, x6, #~(MIN_KIMG_ALIGN - 1)	// x6 = new address of _text
+	adr_l	x7, _edata
+	sub	x7, x7, x4
+	add	x7, x7, #15
+	and	x7, x7, #~15			// x7 = bytes to move
+	adr_l	x15, primary_entry
+	sub	x15, x15, x4
+	add	x15, x15, x6			// x15 = new primary_entry
+
+	/* The mover must not sit in the area it overwrites: run a copy. */
+	adr_l	x8, _end
+	sub	x8, x8, x4
+	add	x8, x8, x6
+	add	x8, x8, #MIN_KIMG_ALIGN		// x8 = scratch above the new image
+	adr	x9, 2f
+	adr	x10, 4f
+	mov	x11, x8
+1:	ldr	w12, [x9], #4
+	str	w12, [x11], #4
+	cmp	x9, x10
+	b.lo	1b
+	dsb	sy
+	ic	iallu
+	dsb	nsh
+	isb
+	br	x8
+
+2:	add	x11, x4, x7
+	add	x12, x6, x7
+3:	ldp	x13, x14, [x11, #-16]!
+	stp	x13, x14, [x12, #-16]!
+	cmp	x11, x4
+	b.hi	3b
+	dsb	sy
+	ic	iallu
+	dsb	nsh
+	isb
+	br	x15
+4:
+9:	b	primary_entry_in_place
+SYM_CODE_END(realign_image)
+#endif
 
 	__INIT
 SYM_CODE_START_LOCAL(record_mmu_state)

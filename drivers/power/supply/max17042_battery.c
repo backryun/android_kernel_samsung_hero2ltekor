@@ -14,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/platform_device.h>
@@ -21,6 +22,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/power_supply.h>
 #include <linux/power/max17042_battery.h>
+#include <linux/property.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
 
@@ -52,6 +54,12 @@
 
 #define MAX17042_VMAX_TOLERANCE		50 /* 50 mV */
 
+/* One point of "hero2,temp-table": raw ADC value, tenths of a degree Celsius */
+struct max17042_temp_point {
+	u32 adc;
+	s32 temp;
+};
+
 struct max17042_chip {
 	struct device *dev;
 	struct regmap *regmap;
@@ -61,7 +69,27 @@ struct max17042_chip {
 	struct work_struct work;
 	int    init_complete;
 	int    irq;
+	/* HERO2: nothing is ever written to the gauge, see max17042_probe() */
+	bool   read_only;
+	/* HERO2: battery thermistor on an ADC instead of the gauge's reading */
+	struct iio_channel *temp_chan;
+	const struct max17042_temp_point *temp_table;
+	unsigned int temp_table_len;
+	/* HERO2: the thermistor temperature is copied into the gauge */
+	struct delayed_work temp_work;
+	int temp_written;	/* register value, negative: nothing yet */
 };
+
+#define MAX17042_TEMP_ADC_SAMPLES	4
+
+/* HERO2: Config.Tex, the host writes the Temperature register */
+#define MAX17042_CONFIG_TEX		BIT(8)
+#define MAX17042_TEMP_WRITE_MS		30000
+
+static bool hero2_write_temp = true;
+module_param(hero2_write_temp, bool, 0644);
+MODULE_PARM_DESC(hero2_write_temp,
+		 "Copy the ADC thermistor temperature into the gauge (default on)");
 
 static enum power_supply_property max17042_battery_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
@@ -93,11 +121,142 @@ static enum power_supply_property max17042_battery_props[] = {
 	POWER_SUPPLY_PROP_CURRENT_AVG,
 };
 
+#if IS_REACHABLE(CONFIG_IIO)
+/*
+ * HERO2: on the Galaxy S7 the gauge has no thermistor of its own (Config.Tex
+ * is set: the host is expected to write the temperature register).  Samsung's
+ * kernel reads the battery thermistor through an ADC of the SoC and converts
+ * with a table from the device tree; do the same, without the write.
+ *
+ * The table is sorted by rising ADC value, which is falling temperature.
+ * A reading outside the table is an error, not the nearest end: an open or
+ * shorted thermistor must not look like a valid temperature.
+ */
+static int max17042_get_adc_temperature(struct max17042_chip *chip, int *temp)
+{
+	const struct max17042_temp_point *t = chip->temp_table;
+	unsigned int i, n = chip->temp_table_len;
+	int ret, raw, sum = 0;
+
+	for (i = 0; i < MAX17042_TEMP_ADC_SAMPLES; i++) {
+		ret = iio_read_channel_raw(chip->temp_chan, &raw);
+		if (ret < 0)
+			return ret;
+		sum += raw;
+	}
+	raw = sum / MAX17042_TEMP_ADC_SAMPLES;
+
+	if (raw < 0 || (u32)raw < t[0].adc || (u32)raw > t[n - 1].adc)
+		return -ENODATA;
+
+	for (i = 1; i < n - 1; i++)
+		if ((u32)raw <= t[i].adc)
+			break;
+
+	/* now t[i - 1].adc <= raw <= t[i].adc, with 1 <= i <= n - 1 */
+	*temp = t[i].temp + (int)(t[i].adc - (u32)raw) *
+		(t[i - 1].temp - t[i].temp) / (int)(t[i].adc - t[i - 1].adc);
+	return 0;
+}
+
+/*
+ * HERO2: the gauge compensates its estimate with the Temperature register,
+ * and with Config.Tex set nothing but the host updates it: without this the
+ * value of the boot loader stays there for good.  Samsung's kernel writes it
+ * at every battery poll (max77854_fg_write_temp(), 10 to 30 s); it is the
+ * only register of the gauge this driver writes in read-only mode.
+ * 1/256 degree per LSB, two's complement.
+ */
+static void max17042_temp_work(struct work_struct *work)
+{
+	struct max17042_chip *chip = container_of(to_delayed_work(work),
+						  struct max17042_chip,
+						  temp_work);
+	int temp, reg;
+	u32 old = 0;
+
+	if (hero2_write_temp && !max17042_get_adc_temperature(chip, &temp)) {
+		reg = DIV_ROUND_CLOSEST(temp * 256, 10) & 0xffff;
+		if (reg != chip->temp_written) {
+			if (chip->temp_written < 0)
+				regmap_read(chip->regmap, MAX17042_TEMP, &old);
+			if (!regmap_write(chip->regmap, MAX17042_TEMP, reg)) {
+				if (chip->temp_written < 0)
+					dev_info(chip->dev,
+						 "Temperature register was %#06x, now follows the thermistor (%#06x)\n",
+						 old, reg);
+				chip->temp_written = reg;
+			}
+		}
+	}
+
+	queue_delayed_work(system_freezable_power_efficient_wq,
+			   &chip->temp_work,
+			   msecs_to_jiffies(MAX17042_TEMP_WRITE_MS));
+}
+
+static int max17042_get_of_thermistor(struct max17042_chip *chip)
+{
+	struct device *dev = chip->dev;
+	struct max17042_temp_point *table;
+	int i, n, ret;
+
+	if (!device_property_present(dev, "hero2,temp-table"))
+		return 0;
+
+	n = device_property_count_u32(dev, "hero2,temp-table");
+	if (n < 4 || n % 2)
+		return dev_err_probe(dev, -EINVAL, "bad hero2,temp-table\n");
+
+	table = devm_kcalloc(dev, n / 2, sizeof(*table), GFP_KERNEL);
+	if (!table)
+		return -ENOMEM;
+
+	BUILD_BUG_ON(sizeof(*table) != 2 * sizeof(u32));
+	ret = device_property_read_u32_array(dev, "hero2,temp-table",
+					     (u32 *)table, n);
+	if (ret)
+		return ret;
+
+	n /= 2;
+	for (i = 1; i < n; i++)
+		if (table[i].adc <= table[i - 1].adc)
+			return dev_err_probe(dev, -EINVAL,
+					     "hero2,temp-table is not sorted\n");
+
+	chip->temp_chan = devm_iio_channel_get(dev, "temp");
+	if (IS_ERR(chip->temp_chan))
+		return dev_err_probe(dev, PTR_ERR(chip->temp_chan),
+				     "no thermistor ADC channel\n");
+
+	chip->temp_table = table;
+	chip->temp_table_len = n;
+	return 0;
+}
+#else
+static int max17042_get_adc_temperature(struct max17042_chip *chip, int *temp)
+{
+	return -ENODEV;
+}
+
+static int max17042_get_of_thermistor(struct max17042_chip *chip)
+{
+	return 0;
+}
+
+static void max17042_temp_work(struct work_struct *work)
+{
+}
+#endif
+
 static int max17042_get_temperature(struct max17042_chip *chip, int *temp)
 {
 	int ret;
 	u32 data;
 	struct regmap *map = chip->regmap;
+
+	if (chip->temp_table)
+		return max17042_get_adc_temperature(chip, temp);
 
 	ret = regmap_read(map, MAX17042_TEMP, &data);
 	if (ret < 0)
@@ -448,6 +607,9 @@ static int max17042_set_property(struct power_supply *psy,
 	u32 data;
 	int8_t temp;
 
+	if (chip->read_only)
+		return -EPERM;
+
 	switch (psp) {
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MIN:
 		ret = regmap_read(map, MAX17042_TALRT_Th, &data);
@@ -487,7 +649,11 @@ static int max17042_set_property(struct power_supply *psy,
 static int max17042_property_is_writeable(struct power_supply *psy,
 		enum power_supply_property psp)
 {
+	struct max17042_chip *chip = power_supply_get_drvdata(psy);
 	int ret;
+
+	if (chip->read_only)
+		return 0;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MIN:
@@ -896,7 +1062,8 @@ static void max17042_init_worker(struct work_struct *work)
 	int ret;
 
 	/* Initialize registers according to values from the platform data */
-	if (chip->pdata->enable_por_init && chip->pdata->config_data) {
+	if (!chip->read_only &&
+	    chip->pdata->enable_por_init && chip->pdata->config_data) {
 		ret = max17042_init_chip(chip);
 		if (ret)
 			return;
@@ -1011,6 +1178,25 @@ static const struct regmap_config max17042_regmap_config = {
 	.val_format_endian = REGMAP_ENDIAN_NATIVE,
 };
 
+/*
+ * HERO2: for "hero2,read-only".  The regmap core refuses every write
+ * (-EIO) before it reaches the bus, whatever the code above it tries.
+ * The one exception is the Temperature register, see max17042_temp_work().
+ */
+static bool max17042_reg_temp_only(struct device *dev, unsigned int reg)
+{
+	return reg == MAX17042_TEMP;
+}
+
+static const struct regmap_config max17042_ro_regmap_config = {
+	.name = "max17042",
+	.reg_bits = 8,
+	.val_bits = 16,
+	.val_format_endian = REGMAP_ENDIAN_NATIVE,
+	.max_register = 0xff,
+	.writeable_reg = max17042_reg_temp_only,
+};
+
 static const struct power_supply_desc max17042_psy_desc = {
 	.name		= "max170xx_battery",
 	.type		= POWER_SUPPLY_TYPE_BATTERY,
@@ -1039,6 +1225,7 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 	const struct power_supply_desc *max17042_desc = &max17042_psy_desc;
 	struct power_supply_config psy_cfg = {};
 	struct max17042_chip *chip;
+	bool write_temp = false;
 	int ret;
 	int i;
 	u32 val;
@@ -1052,7 +1239,18 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 
 	chip->dev = dev;
 	chip->chip_type = chip_type;
-	chip->regmap = devm_regmap_init_i2c(client, &max17042_regmap_config);
+	/*
+	 * HERO2: "hero2,read-only" keeps this driver from writing anything to
+	 * the gauge but the temperature, at probe and afterwards.  Without it
+	 * the probe below
+	 * writes SALRT_Th (or Config and SALRT_Th when there is an interrupt),
+	 * CGAIN/MiscCFG/LearnCFG when no sense resistor is given, and user
+	 * space may write TALRT_Th through temp_alert_min/max.
+	 */
+	chip->read_only = device_property_read_bool(dev, "hero2,read-only");
+	chip->regmap = devm_regmap_init_i2c(client, chip->read_only ?
+					    &max17042_ro_regmap_config :
+					    &max17042_regmap_config);
 	if (IS_ERR(chip->regmap)) {
 		dev_err(dev, "Failed to initialize regmap\n");
 		return -EINVAL;
@@ -1076,13 +1274,40 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 	if (chip->pdata->r_sns == 0)
 		chip->pdata->r_sns = MAX17042_DEFAULT_SNS_RESISTOR;
 
-	if (chip->pdata->init_data)
+	ret = max17042_get_of_thermistor(chip);
+	if (ret)
+		return ret;
+
+	if (chip->read_only) {
+		u32 config = 0;
+
+		/* no interrupt: its handler writes Status and SALRT_Th */
+		irq = 0;
+		val = 0;
+		regmap_read(chip->regmap, MAX17042_STATUS, &val);
+		regmap_read(chip->regmap, MAX17042_CONFIG, &config);
+		dev_info(dev, "read-only, Status %#06x Config %#06x%s\n", val,
+			 config, val & STATUS_POR_BIT ?
+			 ": the gauge lost its configuration (POR), not reprogrammed" : "");
+		chip->init_complete = 1;
+
+		/*
+		 * Config is not written: where the gauge measures a
+		 * thermistor of its own, it keeps doing so.
+		 */
+		chip->temp_written = -1;
+		write_temp = chip->temp_table && (config & MAX17042_CONFIG_TEX);
+		if (chip->temp_table && !write_temp)
+			dev_info(dev, "Config.Tex is clear: Temperature register left to the gauge\n");
+	}
+
+	if (!chip->read_only && chip->pdata->init_data)
 		for (i = 0; i < chip->pdata->num_init_data; i++)
 			regmap_write(chip->regmap,
 					chip->pdata->init_data[i].addr,
 					chip->pdata->init_data[i].data);
 
-	if (!chip->pdata->enable_current_sense) {
+	if (!chip->read_only && !chip->pdata->enable_current_sense) {
 		regmap_write(chip->regmap, MAX17042_CGAIN, 0x0000);
 		regmap_write(chip->regmap, MAX17042_MiscCFG, 0x0003);
 		regmap_write(chip->regmap, MAX17042_LearnCFG, 0x0007);
@@ -1115,10 +1340,23 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 		}
 	}
 	/* Not able to update the charge threshold when exceeded? -> disable */
-	if (!irq)
+	if (!irq && !chip->read_only)
 		regmap_write(chip->regmap, MAX17042_SALRT_Th, 0xff00);
 
 	chip->irq = irq;
+
+	if (chip->read_only) {
+		if (!write_temp)
+			return 0;
+
+		ret = devm_delayed_work_autocancel(dev, &chip->temp_work,
+						   max17042_temp_work);
+		if (ret)
+			return ret;
+		queue_delayed_work(system_freezable_power_efficient_wq,
+				   &chip->temp_work, 0);
+		return 0;
+	}
 
 	regmap_read(chip->regmap, MAX17042_STATUS, &val);
 	if (val & STATUS_POR_BIT) {
@@ -1238,6 +1476,9 @@ static const struct of_device_id max17042_dt_match[] __used = {
 		.data = (void *) MAXIM_DEVICE_TYPE_MAX17047 },
 	{ .compatible = "maxim,max77849-battery",
 		.data = (void *) MAXIM_DEVICE_TYPE_MAX17047 },
+	/* HERO2: same register layout as the MAX17047 (ModelGauge m3) */
+	{ .compatible = "maxim,max77854-fuelgauge",
+		.data = (void *) MAXIM_DEVICE_TYPE_MAX17047 },
 	{ },
 };
 MODULE_DEVICE_TABLE(of, max17042_dt_match);
@@ -1249,6 +1490,7 @@ static const struct i2c_device_id max17042_id[] = {
 	{ "max17050", MAXIM_DEVICE_TYPE_MAX17050 },
 	{ "max17055", MAXIM_DEVICE_TYPE_MAX17055 },
 	{ "max77849-battery", MAXIM_DEVICE_TYPE_MAX17047 },
+	{ "max77854-fuelgauge", MAXIM_DEVICE_TYPE_MAX17047 },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, max17042_id);

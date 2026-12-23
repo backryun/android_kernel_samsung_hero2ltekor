@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-2.0
+menuconfig ION
+	bool "Ion Memory Manager"
+	depends on HAS_DMA && MMU
+	select GENERIC_ALLOCATOR
+	select DMA_SHARED_BUFFER
+	help
+	  Choose this option to enable the ION Memory Manager,
+	  used by Android to efficiently allocate buffers
+	  from userspace that can be shared between drivers.
+	  If you're not using Android its probably safe to
+	  say N here.
+
+source "drivers/staging/android/ion/heaps/Kconfig"
+
+config ION_EXYNOS
+	bool "Ion on Exynos 8890"
+	depends on ION_CMA_HEAP && OF_RESERVED_MEM
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	help
+	  Contiguous ION heaps described in the device tree (CMA areas with
+	  the heap ids of Samsung's kernel and the heap names libion_exynos
+	  looks for) and the ION helpers Samsung's display, GPU, codec,
+	  camera and scaler drivers call (cache synchronisation, physical
+	  address of contiguous buffers).
+
+config ION_EXYNOS_SELFTEST
+	bool "Ion on Exynos 8890: boot-time self test"
+	depends on ION_EXYNOS
+	help
+	  At boot, take one buffer from every ION heap the way a driver
+	  does (kernel allocation, kernel mapping, device attachment and
+	  DMA mapping, CPU access, release) and log PASS or FAIL per heap.
+	  Costs about 1 MiB of memory for a moment per heap.  Say N unless
+	  you are testing ION.

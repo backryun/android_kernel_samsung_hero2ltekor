@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0
+menu "Sensor hubs (Samsung)"
+
+config SENSORS_SSP_BBD
+	tristate "Sensor hub in the Broadcom BCM4773 GNSS chip (SSP over BBD)"
+	depends on SPI_MASTER && OF && GPIOLIB && INPUT && IIO
+	select IIO_BUFFER
+	select INPUT_SEC_CLASS
+	select FW_LOADER
+	help
+	  Samsung's sensor hub driver for the Galaxy S7 / S7 edge (Exynos
+	  8890): the sensor hub MCU inside the Broadcom BCM4773 GNSS chip
+	  on SPI, with the K6DS3TR, YAS537, TMD4903 and LPS25H sensors
+	  behind it.
+
+	  The kernel side is a transport only.  The chip's firmware patch
+	  is downloaded and its link protocol is run by Broadcom's location
+	  hub daemon (lhd) in user space through /dev/ttyBCM and the
+	  /dev/bbd_* devices; the sensor protocol (SSP) runs on top of
+	  that, and the sensor HAL reads /dev/iio:device*.  Without the
+	  daemon the driver creates its devices and waits.
+
+	  Ported from Samsung's 3.18 vendor kernel; there is no mainline
+	  driver for this hub.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called ssp_bcm4773.
+
+endmenu

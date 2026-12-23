@@ -17,6 +17,7 @@ properties:
     enum:
       - google,gs101-ufs
       - samsung,exynos7-ufs
+      - samsung,exynos8890-ufs
       - samsung,exynosautov9-ufs
       - samsung,exynosautov9-ufs-vh
       - tesla,fsd-ufs
@@ -37,23 +38,11 @@ properties:
 
   clocks:
     minItems: 2
-    items:
-      - description: ufs link core clock
-      - description: unipro main clock
-      - description: fmp clock
-      - description: ufs aclk clock
-      - description: ufs pclk clock
-      - description: sysreg clock
+    maxItems: 6
 
   clock-names:
     minItems: 2
-    items:
-      - const: core_clk
-      - const: sclk_unipro_main
-      - const: fmp
-      - const: aclk
-      - const: pclk
-      - const: sysreg
+    maxItems: 6
 
   phys:
     maxItems: 1
@@ -91,18 +80,63 @@ allOf:
     then:
       properties:
         clocks:
-          minItems: 6
+          items:
+            - description: ufs link core clock
+            - description: unipro main clock
+            - description: fmp clock
+            - description: ufs aclk clock
+            - description: ufs pclk clock
+            - description: sysreg clock
 
         clock-names:
-          minItems: 6
+          items:
+            - const: core_clk
+            - const: sclk_unipro_main
+            - const: fmp
+            - const: aclk
+            - const: pclk
+            - const: sysreg
 
-    else:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: samsung,exynos8890-ufs
+
+    then:
       properties:
         clocks:
-          maxItems: 2
+          items:
+            - description: ufs link core clock
+            - description: unipro main clock
+            - description: unipro configuration (APB) clock
 
         clock-names:
-          maxItems: 2
+          items:
+            - const: core_clk
+            - const: sclk_unipro_main
+            - const: sclk_unipro_cfg
+
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              enum:
+                - google,gs101-ufs
+                - samsung,exynos8890-ufs
+
+    then:
+      properties:
+        clocks:
+          items:
+            - description: ufs link core clock
+            - description: unipro main clock
+
+        clock-names:
+          items:
+            - const: core_clk
+            - const: sclk_unipro_main
 
 unevaluatedProperties: false
 

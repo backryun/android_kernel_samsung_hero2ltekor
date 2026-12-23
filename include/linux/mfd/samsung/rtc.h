@@ -133,6 +133,7 @@ enum s2mpg10_rtc_reg {
 #define S2MPS15_RTC_WUDR_MASK	(1 << S2MPS15_RTC_WUDR_SHIFT)
 #define S2MPS_RTC_RUDR_SHIFT	0
 #define S2MPS_RTC_RUDR_MASK	(1 << S2MPS_RTC_RUDR_SHIFT)
+#define S2MPS16_RTC_FREEZE_MASK	BIT(2)
 #define RTC_TCON_SHIFT		1
 #define RTC_TCON_MASK		(1 << RTC_TCON_SHIFT)
 #define S5M_RTC_TIME_EN_SHIFT	3
@@ -161,6 +162,10 @@ enum s2mpg10_rtc_reg {
 
 #define WTSR_ENABLE_SHIFT	6
 #define WTSR_ENABLE_MASK	(1 << WTSR_ENABLE_SHIFT)
+
+/* S2MPS16: timer fields next to the two enable bits */
+#define S2MPS16_WTSRT_MASK	GENMASK(2, 0)
+#define S2MPS16_SMPLT_MASK	GENMASK(5, 3)
 
 #define S2MPG10_WTSR_COLDTIMER	GENMASK(6, 5)
 #define S2MPG10_WTSR_COLDRST	BIT(4)

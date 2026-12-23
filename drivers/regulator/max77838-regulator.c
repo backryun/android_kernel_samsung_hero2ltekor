@@ -13,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/driver.h>
+#include <linux/regulator/machine.h>
 #include <linux/regulator/of_regulator.h>
 #include <linux/i2c.h>
 #include <linux/regmap.h>
@@ -160,6 +161,9 @@ static int max77838_i2c_probe(struct i2c_client *client)
 	struct regulator_config config = {};
 	struct regulator_dev *rdev;
 	struct regmap *regmap;
+	unsigned int en = 0;
+	bool keep;
+	int ret;
 	int i;
 
 	info = devm_kzalloc(dev, sizeof(struct max77838_regulator_info),
@@ -180,6 +184,22 @@ static int max77838_i2c_probe(struct i2c_client *client)
 	config.regmap = regmap;
 	config.driver_data = info;
 
+	/*
+	 * Bring-up aid: rails that the boot loader left on stay on until the
+	 * board describes their consumers.  Marking them always-on in the
+	 * device tree would also switch on a rail that turns out to be off,
+	 * and leaving them unmarked gets them switched off by the regulator
+	 * core's late cleanup.  This only reads the enable register.
+	 */
+	keep = device_property_read_bool(dev, "hero2,keep-boot-state");
+	if (keep) {
+		ret = regmap_read(regmap, MAX77838_REG_EN, &en);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "Failed to read the enable register\n");
+		dev_info(dev, "enable register as found: %#04x\n", en);
+	}
+
 	for (i = 0; i < MAX77838_MAX_REGULATORS; i++) {
 		rdev = devm_regulator_register(dev,
 					       &max77838_regulators_desc[i],
@@ -188,6 +208,10 @@ static int max77838_i2c_probe(struct i2c_client *client)
 			dev_err(dev, "Failed to register regulator!\n");
 			return PTR_ERR(rdev);
 		}
+
+		if (keep && (en & max77838_regulators_desc[i].enable_mask) &&
+		    rdev->constraints)
+			rdev->constraints->always_on = true;
 	}
 
 	return max77838_read_device_id(regmap, dev);

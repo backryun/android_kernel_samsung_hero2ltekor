@@ -25,6 +25,7 @@ enum exynos_mipi_phy_id {
 	EXYNOS_MIPI_PHY_ID_CSIS1,
 	EXYNOS_MIPI_PHY_ID_DSIM1,
 	EXYNOS_MIPI_PHY_ID_CSIS2,
+	EXYNOS_MIPI_PHY_ID_CSIS3,
 	EXYNOS_MIPI_PHYS_NUM
 };
 
@@ -262,28 +263,107 @@ static const struct mipi_phy_device_desc exynos7870_mipi_phy = {
 	},
 };
 
+#define EXYNOS8890_SYSREG_DISP0_MIPI_DPHY_CON	0x100C
+#define EXYNOS8890_SYSREG_CAM0_MIPI_DPHY_CON	0x1040
+#define EXYNOS8890_SYSREG_CAM1_MIPI_DPHY_CON	0x1050
+
+static const struct mipi_phy_device_desc exynos8890_mipi_phy = {
+	.num_regmaps = 4,
+	.regmap_names = {
+		"samsung,pmu-syscon",
+		"samsung,disp-sysreg",
+		"samsung,cam0-sysreg",
+		"samsung,cam1-sysreg"
+	},
+	.num_phys = 6,
+	.phys = {
+		{
+			/* EXYNOS_MIPI_PHY_ID_CSIS0 */
+			.coupled_phy_id = EXYNOS_MIPI_PHY_ID_DSIM0,
+			.enable_val = EXYNOS4_PHY_ENABLE,
+			.enable_reg = EXYNOS8890_MIPI_PHY_M4S4_CONTROL,
+			.enable_map = EXYNOS_MIPI_REGMAP_PMU,
+			.resetn_val = BIT(1),
+			.resetn_reg = EXYNOS8890_SYSREG_CAM0_MIPI_DPHY_CON,
+			.resetn_map = EXYNOS_MIPI_REGMAP_CAM0,
+		}, {
+			/* EXYNOS_MIPI_PHY_ID_DSIM0 */
+			.coupled_phy_id = EXYNOS_MIPI_PHY_ID_CSIS0,
+			.enable_val = EXYNOS4_PHY_ENABLE,
+			.enable_reg = EXYNOS8890_MIPI_PHY_M4S4_CONTROL,
+			.enable_map = EXYNOS_MIPI_REGMAP_PMU,
+			.resetn_val = BIT(2),
+			.resetn_reg = EXYNOS8890_SYSREG_DISP0_MIPI_DPHY_CON,
+			.resetn_map = EXYNOS_MIPI_REGMAP_DISP,
+		}, {
+			/* EXYNOS_MIPI_PHY_ID_CSIS1 */
+			.coupled_phy_id = EXYNOS_MIPI_PHY_ID_NONE,
+			.enable_val = EXYNOS4_PHY_ENABLE,
+			.enable_reg = EXYNOS8890_MIPI_PHY_M0S2_CONTROL,
+			.enable_map = EXYNOS_MIPI_REGMAP_PMU,
+			.resetn_val = BIT(0),
+			.resetn_reg = EXYNOS8890_SYSREG_CAM0_MIPI_DPHY_CON,
+			.resetn_map = EXYNOS_MIPI_REGMAP_CAM0,
+		}, {
+			/* EXYNOS_MIPI_PHY_ID_DSIM1 */
+			.coupled_phy_id = EXYNOS_MIPI_PHY_ID_NONE,
+			.enable_val = EXYNOS4_PHY_ENABLE,
+			.enable_reg = EXYNOS8890_MIPI_PHY_M4S0_CONTROL,
+			.enable_map = EXYNOS_MIPI_REGMAP_PMU,
+			.resetn_val = BIT(1),
+			.resetn_reg = EXYNOS8890_SYSREG_DISP0_MIPI_DPHY_CON,
+			.resetn_map = EXYNOS_MIPI_REGMAP_DISP,
+		}, {
+			/* EXYNOS_MIPI_PHY_ID_CSIS2 */
+			.coupled_phy_id = EXYNOS_MIPI_PHY_ID_NONE,
+			.enable_val = EXYNOS4_PHY_ENABLE,
+			.enable_reg = EXYNOS8890_MIPI_PHY_M0S4C_CONTROL,
+			.enable_map = EXYNOS_MIPI_REGMAP_PMU,
+			.resetn_val = BIT(1),
+			.resetn_reg = EXYNOS8890_SYSREG_CAM1_MIPI_DPHY_CON,
+			.resetn_map = EXYNOS_MIPI_REGMAP_CAM1,
+		}, {
+			/* EXYNOS_MIPI_PHY_ID_CSIS3 */
+			.coupled_phy_id = EXYNOS_MIPI_PHY_ID_NONE,
+			.enable_val = EXYNOS4_PHY_ENABLE,
+			.enable_reg = EXYNOS8890_MIPI_PHY_M0S1_CONTROL,
+			.enable_map = EXYNOS_MIPI_REGMAP_PMU,
+			.resetn_val = BIT(0),
+			.resetn_reg = EXYNOS8890_SYSREG_CAM1_MIPI_DPHY_CON,
+			.resetn_map = EXYNOS_MIPI_REGMAP_CAM1,
+		},
+	},
+};
+
 struct exynos_mipi_video_phy {
 	struct regmap *regmaps[EXYNOS_MIPI_REGMAPS_NUM];
 	int num_phys;
 	struct video_phy_desc {
 		struct phy *phy;
 		unsigned int index;
+		/* powered on by this driver, under slock */
+		bool powered;
 		const struct exynos_mipi_phy_desc *data;
 	} phys[EXYNOS_MIPI_PHYS_NUM];
 	spinlock_t slock;
 };
 
-static int __set_phy_state(const struct exynos_mipi_phy_desc *data,
+static int __set_phy_state(struct video_phy_desc *phy_desc,
 			   struct exynos_mipi_video_phy *state, unsigned int on)
 {
+	const struct exynos_mipi_phy_desc *data = phy_desc->data;
 	struct regmap *enable_map = state->regmaps[data->enable_map];
 	struct regmap *resetn_map = state->regmaps[data->resetn_map];
 
 	spin_lock(&state->slock);
 
-	/* disable in PMU sysreg */
+	/*
+	 * disable in PMU sysreg, unless the coupled PHY is still on: its
+	 * power_count only changes after its callback has returned and
+	 * under its own mutex, so the state kept under slock is checked
+	 */
 	if (!on && data->coupled_phy_id >= 0 &&
-	    state->phys[data->coupled_phy_id].phy->power_count == 0)
+	    !state->phys[data->coupled_phy_id].powered)
 		regmap_update_bits(enable_map, data->enable_reg,
 				   data->enable_val, 0);
 	/* PHY reset */
@@ -298,6 +378,8 @@ static int __set_phy_state(const struct exynos_mipi_phy_desc *data,
 		regmap_update_bits(enable_map, data->enable_reg,
 				   data->enable_val, data->enable_val);
 
+	phy_desc->powered = on;
+
 	spin_unlock(&state->slock);
 
 	return 0;
@@ -311,7 +393,7 @@ static int exynos_mipi_video_phy_power_on(struct phy *phy)
 	struct video_phy_desc *phy_desc = phy_get_drvdata(phy);
 	struct exynos_mipi_video_phy *state = to_mipi_video_phy(phy_desc);
 
-	return __set_phy_state(phy_desc->data, state, 1);
+	return __set_phy_state(phy_desc, state, 1);
 }
 
 static int exynos_mipi_video_phy_power_off(struct phy *phy)
@@ -319,7 +401,7 @@ static int exynos_mipi_video_phy_power_off(struct phy *phy)
 	struct video_phy_desc *phy_desc = phy_get_drvdata(phy);
 	struct exynos_mipi_video_phy *state = to_mipi_video_phy(phy_desc);
 
-	return __set_phy_state(phy_desc->data, state, 0);
+	return __set_phy_state(phy_desc, state, 0);
 }
 
 static struct phy *exynos_mipi_video_phy_xlate(struct device *dev,
@@ -403,6 +485,9 @@ static const struct of_device_id exynos_mipi_video_phy_of_match[] = {
 	}, {
 		.compatible = "samsung,exynos7870-mipi-video-phy",
 		.data = &exynos7870_mipi_phy,
+	}, {
+		.compatible = "samsung,exynos8890-mipi-video-phy",
+		.data = &exynos8890_mipi_phy,
 	},
 	{ /* sentinel */ },
 };

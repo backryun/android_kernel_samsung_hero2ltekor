@@ -29,6 +29,13 @@ properties:
   clocks:
     maxItems: 1
 
+  clk-req-gpios:
+    maxItems: 1
+    description:
+      Input GPIO pin connected to the clock request output of the chip, on
+      boards where the host has to switch the clock on and off as the chip
+      asks for it. The pin must be able to raise interrupts on both edges.
+
   wake-gpios:
     maxItems: 1
     description:

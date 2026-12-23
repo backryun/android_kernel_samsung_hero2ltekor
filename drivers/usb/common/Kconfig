@@ -49,3 +49,13 @@ config USB_CONN_GPIO
 
 	  To compile the driver as a module, choose M here: the module will
 	  be called usb-conn-gpio.ko
+
+config USB_CONN_MAX77854
+	tristate "MAX77854 micro-USB connector"
+	depends on EXTCON_MAX77854 && CHARGER_MAX77854 && REGULATOR && OF
+	select USB_ROLE_SWITCH
+	help
+	  Use the ID comparator, USB data switch and boost regulator of the
+	  Maxim MAX77854 to attach unpowered micro-USB OTG accessories.
+	  The connector needs an endpoint to the USB role switch, the
+	  charger VBUS supply and the ID and bypass interrupts.

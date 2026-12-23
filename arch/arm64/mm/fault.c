@@ -9,7 +9,9 @@
 
 #include <linux/acpi.h>
 #include <linux/bitfield.h>
+#include <linux/debugfs.h>
 #include <linux/extable.h>
+#include <linux/seq_file.h>
 #include <linux/kfence.h>
 #include <linux/signal.h>
 #include <linux/mm.h>
@@ -843,6 +845,66 @@ static int do_bad(unsigned long far, unsigned long esr, struct pt_regs *regs)
 	return 1; /* "fault" */
 }
 
+#ifdef CONFIG_ARM64_TLB_CONFLICT_RETRY
+/* User mode twin of the check in el1_abort(): flush this CPU's TLB, retry. */
+DECLARE_PER_CPU(unsigned long, tlb_conflict_count);
+DECLARE_PER_CPU(unsigned long, tlb_conflict_pc);
+DECLARE_PER_CPU(unsigned long, tlb_conflict_far);
+static DEFINE_PER_CPU(unsigned long, tlb_conflict_count_user);
+static DEFINE_PER_CPU(unsigned long, tlb_conflict_pc_user);
+static DEFINE_PER_CPU(unsigned long, tlb_conflict_far_user);
+static DEFINE_PER_CPU(unsigned long, tlb_conflict_esr_user);
+
+static int do_tlb_conflict(unsigned long far, unsigned long esr,
+			   struct pt_regs *regs)
+{
+	/* From the kernel we only get here when el1_abort() gave up. */
+	if (!user_mode(regs))
+		return 1;
+
+	this_cpu_inc(tlb_conflict_count_user);
+	this_cpu_write(tlb_conflict_pc_user, instruction_pointer(regs));
+	this_cpu_write(tlb_conflict_far_user, far);
+	this_cpu_write(tlb_conflict_esr_user, esr);
+	local_flush_tlb_all();
+	return 0;
+}
+
+static int tlb_conflict_show(struct seq_file *m, void *unused)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu)
+		seq_printf(m, "cpu%d: kernel %lu user %lu\n", cpu,
+			   per_cpu(tlb_conflict_count, cpu),
+			   per_cpu(tlb_conflict_count_user, cpu));
+	/* The last one of each kind, to tell which mappings it hits. */
+	for_each_possible_cpu(cpu) {
+		if (per_cpu(tlb_conflict_count, cpu))
+			seq_printf(m, "cpu%d: last kernel pc %pS far %016lx\n",
+				   cpu, (void *)per_cpu(tlb_conflict_pc, cpu),
+				   per_cpu(tlb_conflict_far, cpu));
+		if (per_cpu(tlb_conflict_count_user, cpu))
+			seq_printf(m, "cpu%d: last user pc %016lx far %016lx esr %08lx\n",
+				   cpu, per_cpu(tlb_conflict_pc_user, cpu),
+				   per_cpu(tlb_conflict_far_user, cpu),
+				   per_cpu(tlb_conflict_esr_user, cpu));
+	}
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(tlb_conflict);
+
+static int __init tlb_conflict_debugfs_init(void)
+{
+	debugfs_create_file("tlb_conflicts", 0444, NULL, NULL,
+			    &tlb_conflict_fops);
+	return 0;
+}
+late_initcall(tlb_conflict_debugfs_init);
+#else
+#define do_tlb_conflict do_bad
+#endif
+
 static int do_sea(unsigned long far, unsigned long esr, struct pt_regs *regs)
 {
 	const struct fault_info *inf;
@@ -945,7 +1007,7 @@ static const struct fault_info fault_info[] = {
 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 45"			},
 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 46"			},
 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 47"			},
-	{ do_bad,		SIGKILL, SI_KERNEL,	"TLB conflict abort"		},
+	{ do_tlb_conflict,	SIGKILL, SI_KERNEL,	"TLB conflict abort"		},
 	{ do_bad,		SIGKILL, SI_KERNEL,	"Unsupported atomic hardware update fault"	},
 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 50"			},
 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 51"			},

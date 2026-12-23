@@ -19,6 +19,12 @@ properties:
   reg:
     maxItems: 1
 
+  hero2,keep-boot-state:
+    type: boolean
+    description:
+      Bring-up aid. Rails found enabled at probe are never switched off by
+      the regulator core's cleanup of unused regulators; nothing is written.
+
   regulators:
     type: object
     $ref: regulator.yaml#

@@ -22,6 +22,8 @@
 
 #define MAX_SPI_PORTS		12
 #define S3C64XX_SPI_QUIRK_CS_AUTO	(1 << 1)
+/* The port's interrupt does not reach the CPU: PIO polls, also for long pieces. */
+#define S3C64XX_SPI_QUIRK_PIO_NO_IRQ	(1 << 2)
 #define AUTOSUSPEND_TIMEOUT	2000
 
 /* Registers and bit-fields */
@@ -841,7 +843,8 @@ static int s3c64xx_spi_transfer_one(struct spi_controller *host,
 
 	do {
 		/* transfer size is greater than 32, change to IRQ mode */
-		if (!use_dma && xfer->len > S3C64XX_SPI_POLLING_SIZE)
+		if (!use_dma && xfer->len > S3C64XX_SPI_POLLING_SIZE &&
+		    !(sdd->port_conf->quirks & S3C64XX_SPI_QUIRK_PIO_NO_IRQ))
 			use_irq = true;
 
 		if (use_irq) {
@@ -1559,6 +1562,43 @@ static const struct s3c64xx_spi_port_config exynos5433_spi_port_config = {
 	.quirks		= S3C64XX_SPI_QUIRK_CS_AUTO,
 };
 
+/*
+ * Exynos8890, SPI0-7 (PERIC1): 64 byte FIFOs on every port, no I/O clock.
+ * Values from Samsung's kernel for this SoC ("samsung,exynos-spi" with
+ * samsung,spi-fifosize = 64).  The two camera ports in the CAM1 block have
+ * 256 byte FIFOs and use exynos8890_cam_spi_port_config.
+ */
+static const struct s3c64xx_spi_port_config exynos8890_spi_port_config = {
+	.fifo_depth	= 64,
+	.rx_fifomask	= GENMASK(21, 15),
+	.tx_fifomask	= GENMASK(12, 6),
+	.tx_st_done	= 25,
+	.clk_div	= 2,
+	.high_speed	= true,
+	.clk_from_cmu	= true,
+	.quirks		= S3C64XX_SPI_QUIRK_CS_AUTO,
+};
+
+/*
+ * Exynos8890, the two ports in the CAM1 block (camera calibration memory and
+ * companion chip): 256 byte FIFOs, so the level fields are 9 bits wide at the
+ * same offsets (Samsung's kernel: samsung,spi-fifosize = 256, level mask
+ * 0x1ff).  Their interrupts (GIC SPI 163/164 in Samsung's tree, marked "not
+ * used" there) never reach the CPU: the ports are shared with the camera
+ * firmware, and Samsung's kernel only polls them.  So PIO polls here too, also
+ * for pieces over 32 bytes.
+ */
+static const struct s3c64xx_spi_port_config exynos8890_cam_spi_port_config = {
+	.fifo_depth	= 256,
+	.rx_fifomask	= S3C64XX_SPI_ST_RX_FIFO_RDY_V2,
+	.tx_fifomask	= S3C64XX_SPI_ST_TX_FIFO_RDY_V2,
+	.tx_st_done	= 25,
+	.clk_div	= 2,
+	.high_speed	= true,
+	.clk_from_cmu	= true,
+	.quirks		= S3C64XX_SPI_QUIRK_CS_AUTO | S3C64XX_SPI_QUIRK_PIO_NO_IRQ,
+};
+
 static const struct s3c64xx_spi_port_config exynos850_spi_port_config = {
 	.fifo_depth	= 64,
 	.rx_fifomask	= S3C64XX_SPI_ST_RX_FIFO_RDY_V2,
@@ -1642,6 +1682,12 @@ static const struct of_device_id s3c64xx_spi_dt_match[] = {
 	},
 	{ .compatible = "samsung,exynos850-spi",
 			.data = &exynos850_spi_port_config,
+	},
+	{ .compatible = "samsung,exynos8890-spi",
+			.data = &exynos8890_spi_port_config,
+	},
+	{ .compatible = "samsung,exynos8890-cam-spi",
+			.data = &exynos8890_cam_spi_port_config,
 	},
 	{ .compatible = "samsung,exynosautov9-spi",
 			.data = &exynosautov9_spi_port_config,

@@ -13,3 +13,7 @@ obj-$(CONFIG_EXYNOS_PMU_ARM_DRIVERS)	+= exynos3250-pmu.o exynos4-pmu.o \
 obj-$(CONFIG_EXYNOS_REGULATOR_COUPLER) += exynos-regulator-coupler.o
 
 obj-$(CONFIG_SAMSUNG_PM_CHECK)	+= s3c-pm-check.o
+obj-$(CONFIG_EXYNOS8890_BOOTFB_TRIGGER)	+= exynos8890-bootfb-trigger.o
+obj-$(CONFIG_EXYNOS8890_BTS)	+= exynos8890-bts.o
+obj-$(CONFIG_EXYNOS8890_ECT)	+= exynos8890-ect.o exynos8890-ect-parse.o
+obj-$(CONFIG_EXYNOS8890_CPUPM)	+= exynos8890-cpupm.o

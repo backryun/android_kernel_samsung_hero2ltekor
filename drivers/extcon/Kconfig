@@ -115,6 +115,16 @@ config EXTCON_MAX77693
 	  Maxim MAX77693 PMIC. The MAX77693 MUIC is a USB port accessory
 	  detector and switch.
 
+config EXTCON_MAX77854
+	tristate "Maxim MAX77854 MUIC, USB path at boot"
+	depends on I2C
+	select REGMAP_I2C
+	select REGMAP_IRQ
+	help
+	  Minimal support for the MUIC of the MAX77854 (Galaxy S7): routes
+	  D+/D- to the USB controller when a USB host is already connected
+	  at boot, and provides the MUIC's interrupts to other drivers.
+
 config EXTCON_MAX77843
 	tristate "Maxim MAX77843 EXTCON Support"
 	depends on MFD_MAX77843

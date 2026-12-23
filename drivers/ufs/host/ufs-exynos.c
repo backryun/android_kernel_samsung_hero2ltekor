@@ -418,6 +418,280 @@ static int exynos7_ufs_post_pwr_change(struct exynos_ufs *ufs,
 }
 
 /*
+ * Exynos 8890 (embedded UFS in FSYS0).
+ *
+ * Ported from Samsung's 3.18 kernel for the SM-G935K (drivers/scsi/ufs/
+ * ufs-exynos.c) and from the tables and options of the stock device tree,
+ * which replace the built-in tables of that driver.  Only what the phone
+ * runs is covered: HS gear 3, rate B, one lane.
+ */
+
+/* UniPro registers (APB), at other offsets than on the gs101 */
+#define EXYNOS8890_UNIPRO_DME_PWR_REQ_LOCALL2TIMER0	0x098
+#define EXYNOS8890_UNIPRO_DME_PWR_REQ_LOCALL2TIMER1	0x09c
+#define EXYNOS8890_UNIPRO_DME_PWR_REQ_LOCALL2TIMER2	0x0a0
+#define EXYNOS8890_UNIPRO_DME_PWR_REQ_REMOTEL2TIMER0	0x0a4
+#define EXYNOS8890_UNIPRO_DME_PWR_REQ_REMOTEL2TIMER1	0x0a8
+#define EXYNOS8890_UNIPRO_DME_PWR_REQ_REMOTEL2TIMER2	0x0ac
+#define EXYNOS8890_UNIPRO_DME_PACP_CNFBIT		0x0c8
+
+/* M-TX capability attribute of Samsung's mphy.h, not in unipro.h */
+#define EXYNOS8890_TX_ADV_GRANULARITY_CAP	0x0010
+
+/* HCI_CLKSTOP_CTRL: Samsung's CLK_STOP_ALL, no bits 3 and 4 */
+#define EXYNOS8890_CLK_STOP_MASK	(REFCLK_STOP | UNIPRO_MCLK_STOP | \
+					 UNIPRO_PCLK_STOP)
+
+/*
+ * The UFS protector (UFSPRSECURITY, ...) belongs to the secure world on the
+ * 8890: writing it from the kernel ends in an SError.  It is set up by SMC
+ * (include/linux/smc.h of the 3.18 kernel).  The call numbers are not those
+ * of the gs101, whose 0x1810 takes other arguments.
+ */
+#define EXYNOS8890_SMC_CMD_FMP		\
+	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_64, \
+			   ARM_SMCCC_OWNER_SIP, 0x1810)
+#define EXYNOS8890_SMC_CMD_SMU		\
+	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_64, \
+			   ARM_SMCCC_OWNER_SIP, 0x1820)
+#define EXYNOS8890_SMC_CMD_RESUME	\
+	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_64, \
+			   ARM_SMCCC_OWNER_SIP, 0x1830)
+#define EXYNOS8890_FMP_SECURITY		0x8
+#define EXYNOS8890_FMP_DESC_ON		0x1
+#define EXYNOS8890_FMP_SMU_INIT		0x0
+#define EXYNOS8890_FMP_SMU_ON		0x1
+/* bytes per PRDT entry with FMP_DESC_ON: Samsung's ufshcd_sg_entry with FMP */
+#define EXYNOS8890_FMP_SG_ENTRY_SIZE	128
+
+/* base of the UFS protector, the "UFS_FMP" argument of the calls */
+static unsigned long exynos8890_ufs_ufsp_base(struct exynos_ufs *ufs)
+{
+	struct platform_device *pdev = to_platform_device(ufs->hba->dev);
+	struct resource *res;
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ufsp");
+
+	return res ? res->start : 0;
+}
+
+/*
+ * Samsung's exynos_ufs_config_smu(), with the arguments of the stock kernel
+ * (built with FMP): FMP_DESC_ON and FMP_SMU_ON.  The host then takes PRDT
+ * entries of 128 bytes; the fields after the standard four words carry keys
+ * and stay zero here, which means no inline encryption.
+ *
+ * Asking for plain 16 byte entries (FMP_DESC_OFF) does not work on this
+ * phone: single-entry transfers were fine, the first large read made the
+ * host write over unrelated memory (round 16).
+ */
+static void exynos8890_ufs_config_smu(struct exynos_ufs *ufs)
+{
+	struct device *dev = ufs->hba->dev;
+	unsigned long ufsp = exynos8890_ufs_ufsp_base(ufs);
+	struct arm_smccc_res res;
+	u32 val;
+
+	exynos_ufs_disable_auto_ctrl_hcc_save(ufs, &val);
+
+	arm_smccc_smc(EXYNOS8890_SMC_CMD_FMP, EXYNOS8890_FMP_SECURITY, ufsp,
+		      EXYNOS8890_FMP_DESC_ON, 0, 0, 0, 0, &res);
+	if (res.a0)
+		dev_err(dev, "SMC for FMP security failed: %#lx\n", res.a0);
+
+	arm_smccc_smc(EXYNOS8890_SMC_CMD_SMU, EXYNOS8890_FMP_SMU_INIT,
+		      EXYNOS8890_FMP_SMU_ON, 0, 0, 0, 0, 0, &res);
+	if (res.a0)
+		dev_err(dev, "SMC for SMU initialization failed: %#lx\n",
+			res.a0);
+
+	exynos_ufs_auto_ctrl_hcc_restore(ufs, &val);
+}
+
+static int exynos8890_ufs_resume(struct exynos_ufs *ufs)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(EXYNOS8890_SMC_CMD_RESUME, 0,
+		      exynos8890_ufs_ufsp_base(ufs), EXYNOS8890_FMP_DESC_ON,
+		      0, 0, 0, 0, &res);
+	if (res.a0)
+		dev_warn(ufs->hba->dev, "SMC for FMP resume failed: %#lx\n",
+			 res.a0);
+
+	return 0;
+}
+
+static int exynos8890_ufs_drv_init(struct exynos_ufs *ufs)
+{
+	struct exynos_ufs_uic_attr *attr = ufs->drv_data->uic_attr;
+
+	/*
+	 * exynos_ufs_parse_dt() filled in the values of the Exynos 7.  The
+	 * stock device tree has ufs-rx-adv-fine-gran-sup_en = 0,
+	 * ufs-rx-min-activate-time-cap = 3, ufs-rx-hibern8-time-cap = 2 and no
+	 * ufs-pa-granularity (exynos8890_ufs_post_link() has what Samsung does
+	 * without it).
+	 */
+	attr->rx_adv_fine_gran_sup_en = 0;
+	attr->rx_adv_fine_gran_step = 0;
+	attr->rx_adv_min_actv_time_cap = 0;
+	attr->rx_min_actv_time_cap = 0x3;
+	attr->rx_hibern8_time_cap = 0x2;
+	attr->pa_granularity = 0;
+	attr->pa_tactivate = 0;
+	attr->pa_hibern8time = 0;
+
+	/* before the core allocates the command descriptors */
+	ufshcd_set_sg_entry_size(ufs->hba, EXYNOS8890_FMP_SG_ENTRY_SIZE);
+
+	return 0;
+}
+
+/* Samsung's phy-init table and exynos_ufs_config_unipro(), UniPro part */
+static int exynos8890_ufs_pre_link(struct exynos_ufs *ufs)
+{
+	struct ufs_hba *hba = ufs->hba;
+
+	/* the boot loader's rates are used as they are, as Samsung does */
+	dev_info(hba->dev, "unipro mclk %lu Hz, pclk %u Hz\n",
+		 ufs->mclk_rate, ufs->pclk_rate);
+
+	/* PA_DBG_OPTION_SUITE (0x2e030103) is in exynos8890_uic_attr */
+	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_LOCAL_TX_LCC_ENABLE), 0x0);
+
+	unipro_writel(ufs, 0x1, EXYNOS8890_UNIPRO_DME_PACP_CNFBIT);
+
+	return 0;
+}
+
+/*
+ * Samsung's phy-init table, PCS part: it comes after the PMA registers, which
+ * the PHY driver has written by now.  The lanes are known only now, too.
+ */
+static int exynos8890_ufs_pre_link_late(struct exynos_ufs *ufs)
+{
+	struct ufs_hba *hba = ufs->hba;
+	int i;
+
+	exynos_ufs_enable_ov_tm(hba);
+	ufshcd_dme_set(hba, UIC_ARG_MIB(0x401), 0x09);
+	for_each_ufs_tx_lane(ufs, i)
+		ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x27a, i), 0x10);
+	for_each_ufs_rx_lane(ufs, i) {
+		ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x30e, i), 0x01);
+		ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x31f, i), 0x04);
+		ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x32c, i), 0x00);
+	}
+	exynos_ufs_disable_ov_tm(hba);
+
+	/*
+	 * Samsung's exynos_ufs_config_phy_cap_attr() also sets these two for
+	 * rx_adv_fine_gran_sup_en = 0 (ufs-tx-hibern8-time-cap = 2);
+	 * exynos_ufs_config_phy_cap_attr() here has only the RX side.
+	 */
+	exynos_ufs_enable_ov_tm(hba);
+	for_each_ufs_tx_lane(ufs, i) {
+		ufshcd_dme_set(hba,
+			       UIC_ARG_MIB_SEL(EXYNOS8890_TX_ADV_GRANULARITY_CAP,
+					       i), 0);
+		ufshcd_dme_set(hba,
+			       UIC_ARG_MIB_SEL(TX_HIBERN8TIME_CAPABILITY, i),
+			       0x2);
+	}
+	exynos_ufs_disable_ov_tm(hba);
+
+	return 0;
+}
+
+static int exynos8890_ufs_post_link(struct exynos_ufs *ufs)
+{
+	struct exynos_ufs_uic_attr *attr = ufs->drv_data->uic_attr;
+	struct ufs_hba *hba = ufs->hba;
+	u32 tactivate = 0, hibern8time = 0;
+
+	/* Samsung always asks for PRDT prefetch, exynos_ufs_post_link() not */
+	hci_writel(ufs, PRDT_PREFETCH_EN | ilog2(DATA_UNIT_SIZE),
+		   HCI_TXPRDT_ENTRY_SIZE);
+
+	/* Samsung's exynos_ufs_post_link() without ufs-pa-granularity */
+	ufshcd_dme_get(hba, UIC_ARG_MIB(PA_TACTIVATE), &tactivate);
+	ufshcd_dme_get(hba, UIC_ARG_MIB(PA_HIBERN8TIME), &hibern8time);
+	if (attr->rx_min_actv_time_cap <= tactivate)
+		ufshcd_dme_peer_set(hba, UIC_ARG_MIB(PA_TACTIVATE),
+				    tactivate + 1);
+	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_HIBERN8TIME), hibern8time + 1);
+
+	/* post-phy-init table */
+	exynos_ufs_enable_dbg_mode(hba);
+	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_SAVECONFIGTIME), 0x7d0);
+	exynos_ufs_disable_dbg_mode(hba);
+
+	return 0;
+}
+
+/*
+ * Samsung's exynos_ufs_pre_prep_pmc(): timeouts of the stock device tree
+ * (ufs,pmd-local-l2-timer = 8000 28000 20000, ufs,pmd-remote-l2-timer =
+ * 12000 32000 16000).
+ */
+static int exynos8890_ufs_pre_pwr_change(struct exynos_ufs *ufs,
+					 struct ufs_pa_layer_attr *pwr)
+{
+	struct ufs_hba *hba = ufs->hba;
+
+	ufshcd_dme_set(hba, UIC_ARG_MIB(DL_FC0PROTTIMEOUTVAL), 8000);
+	ufshcd_dme_set(hba, UIC_ARG_MIB(DL_TC0REPLAYTIMEOUTVAL), 28000);
+	ufshcd_dme_set(hba, UIC_ARG_MIB(DL_AFC0REQTIMEOUTVAL), 20000);
+	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_PWRMODEUSERDATA0), 12000);
+	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_PWRMODEUSERDATA1), 32000);
+	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_PWRMODEUSERDATA2), 16000);
+
+	unipro_writel(ufs, 8000, EXYNOS8890_UNIPRO_DME_PWR_REQ_LOCALL2TIMER0);
+	unipro_writel(ufs, 28000, EXYNOS8890_UNIPRO_DME_PWR_REQ_LOCALL2TIMER1);
+	unipro_writel(ufs, 20000, EXYNOS8890_UNIPRO_DME_PWR_REQ_LOCALL2TIMER2);
+	unipro_writel(ufs, 12000, EXYNOS8890_UNIPRO_DME_PWR_REQ_REMOTEL2TIMER0);
+	unipro_writel(ufs, 32000, EXYNOS8890_UNIPRO_DME_PWR_REQ_REMOTEL2TIMER1);
+	unipro_writel(ufs, 16000, EXYNOS8890_UNIPRO_DME_PWR_REQ_REMOTEL2TIMER2);
+
+	return 0;
+}
+
+/*
+ * calib-of-hs-rate-a/b table, PCS part: after the PMA registers.  The tables
+ * ported here and in phy-exynos8890-ufs.c are those for HS gear 3, one lane.
+ */
+static int exynos8890_ufs_pre_pwr_change_late(struct exynos_ufs *ufs,
+					      struct ufs_pa_layer_attr *pwr)
+{
+	struct ufs_hba *hba = ufs->hba;
+
+	if (ufshcd_is_hs_mode(pwr) && pwr->gear_rx == UFS_HS_G3 &&
+	    pwr->gear_tx == UFS_HS_G3 && pwr->lane_rx == 1 &&
+	    pwr->lane_tx == 1)
+		ufshcd_dme_set(hba, UIC_ARG_MIB(0x41a), 0x01);
+	else
+		dev_warn(hba->dev,
+			 "no PHY calibration for power mode %u/%u gear %u/%u lanes %u/%u\n",
+			 pwr->pwr_rx, pwr->pwr_tx, pwr->gear_rx, pwr->gear_tx,
+			 pwr->lane_rx, pwr->lane_tx);
+
+	return 0;
+}
+
+/*
+ * Samsung's __exynos_ufs_suspend() holds the device in reset.  Here the link
+ * may only be in hibern8, which a reset of the device would not survive.
+ */
+static int exynos8890_ufs_suspend(struct exynos_ufs *ufs)
+{
+	if (ufshcd_is_link_off(ufs->hba))
+		hci_writel(ufs, 0 << 0, HCI_GPIO_OUT);
+
+	return 0;
+}
+
+/*
  * exynos_ufs_auto_ctrl_hcc - HCI core clock control by h/w
  * Control should be disabled in the below cases
  * - Before host controller S/W reset
@@ -437,12 +711,13 @@ static void exynos_ufs_ctrl_clkstop(struct exynos_ufs *ufs, bool en)
 {
 	u32 ctrl = hci_readl(ufs, HCI_CLKSTOP_CTRL);
 	u32 misc = hci_readl(ufs, HCI_MISC);
+	u32 mask = ufs->drv_data->clk_stop_mask ?: CLK_STOP_MASK;
 
 	if (en) {
 		hci_writel(ufs, misc | CLK_CTRL_EN_MASK, HCI_MISC);
-		hci_writel(ufs, ctrl | CLK_STOP_MASK, HCI_CLKSTOP_CTRL);
+		hci_writel(ufs, ctrl | mask, HCI_CLKSTOP_CTRL);
 	} else {
-		hci_writel(ufs, ctrl & ~CLK_STOP_MASK, HCI_CLKSTOP_CTRL);
+		hci_writel(ufs, ctrl & ~mask, HCI_CLKSTOP_CTRL);
 		hci_writel(ufs, misc & ~CLK_CTRL_EN_MASK, HCI_MISC);
 	}
 }
@@ -466,6 +741,8 @@ static int exynos_ufs_get_clk_info(struct exynos_ufs *ufs)
 				ufs->clk_hci_core = clki->clk;
 			else if (!strcmp(clki->name, "sclk_unipro_main"))
 				ufs->clk_unipro_main = clki->clk;
+			else if (!strcmp(clki->name, "sclk_unipro_cfg"))
+				ufs->clk_apb = clki->clk;
 		}
 	}
 
@@ -476,7 +753,16 @@ static int exynos_ufs_get_clk_info(struct exynos_ufs *ufs)
 	}
 
 	ufs->mclk_rate = clk_get_rate(ufs->clk_unipro_main);
-	pclk_rate = clk_get_rate(ufs->clk_hci_core);
+	if (ufs->opts & EXYNOS_UFS_OPT_SEPARATE_PCLK) {
+		if (!ufs->clk_apb) {
+			dev_err(hba->dev, "no sclk_unipro_cfg clock\n");
+			ret = -EINVAL;
+			goto out;
+		}
+		pclk_rate = clk_get_rate(ufs->clk_apb);
+	} else {
+		pclk_rate = clk_get_rate(ufs->clk_hci_core);
+	}
 	f_min = ufs->pclk_avail_min;
 	f_max = ufs->pclk_avail_max;
 
@@ -752,6 +1038,11 @@ static void exynos_ufs_config_smu(struct exynos_ufs *ufs)
 {
 	u32 reg, val;
 
+	if (ufs->drv_data->config_smu) {
+		ufs->drv_data->config_smu(ufs);
+		return;
+	}
+
 	if (ufs->opts & EXYNOS_UFS_OPT_UFSPR_SECURE)
 		return;
 
@@ -845,9 +1136,14 @@ static int exynos_ufs_pre_pwr_mode(struct ufs_hba *hba,
 	}
 
 	/* setting for three timeout values for traffic class #0 */
-	ufshcd_dme_set(hba, UIC_ARG_MIB(DL_FC0PROTTIMEOUTVAL), 8064);
-	ufshcd_dme_set(hba, UIC_ARG_MIB(DL_TC0REPLAYTIMEOUTVAL), 28224);
-	ufshcd_dme_set(hba, UIC_ARG_MIB(DL_AFC0REQTIMEOUTVAL), 20160);
+	if (!(ufs->opts & EXYNOS_UFS_OPT_OWN_L2_TIMERS)) {
+		ufshcd_dme_set(hba, UIC_ARG_MIB(DL_FC0PROTTIMEOUTVAL), 8064);
+		ufshcd_dme_set(hba, UIC_ARG_MIB(DL_TC0REPLAYTIMEOUTVAL), 28224);
+		ufshcd_dme_set(hba, UIC_ARG_MIB(DL_AFC0REQTIMEOUTVAL), 20160);
+	}
+
+	if (ufs->drv_data->pre_pwr_change_late)
+		ufs->drv_data->pre_pwr_change_late(ufs, dev_req_params);
 
 	return 0;
 out:
@@ -1056,6 +1352,8 @@ static int exynos_ufs_pre_link(struct ufs_hba *hba)
 
 	/* m-phy */
 	exynos_ufs_phy_init(ufs);
+	if (ufs->drv_data->pre_link_late)
+		ufs->drv_data->pre_link_late(ufs);
 	if (!(ufs->opts & EXYNOS_UFS_OPT_SKIP_CONFIG_PHY_ATTR)) {
 		exynos_ufs_config_phy_time_attr(ufs);
 		exynos_ufs_config_phy_cap_attr(ufs);
@@ -1657,6 +1955,7 @@ static int exynos_ufs_negotiate_pwr_mode(struct ufs_hba *hba,
 					 const struct ufs_pa_layer_attr *dev_max_params,
 					 struct ufs_pa_layer_attr *dev_req_params)
 {
+	struct exynos_ufs *ufs = ufshcd_get_variant(hba);
 	struct ufs_host_params host_params;
 
 	ufshcd_init_host_params(&host_params);
@@ -1664,6 +1963,10 @@ static int exynos_ufs_negotiate_pwr_mode(struct ufs_hba *hba,
 	/* This driver only support symmetric gear setting e.g. hs_tx_gear == hs_rx_gear */
 	host_params.hs_tx_gear = exynos_ufs_get_hs_gear(hba);
 	host_params.hs_rx_gear = exynos_ufs_get_hs_gear(hba);
+	if (ufs->drv_data->max_lanes) {
+		host_params.tx_lanes = ufs->drv_data->max_lanes;
+		host_params.rx_lanes = ufs->drv_data->max_lanes;
+	}
 
 	return ufshcd_negotiate_pwr_params(&host_params, dev_max_params, dev_req_params);
 }
@@ -1708,6 +2011,20 @@ static int gs101_ufs_suspend(struct exynos_ufs *ufs)
 	return 0;
 }
 
+/*
+ * The link state is the same when exynos_ufs_suspend() and exynos_ufs_resume()
+ * run, so both come to the same answer.
+ */
+static bool exynos_ufs_phy_off_while_suspended(struct ufs_hba *hba)
+{
+	struct exynos_ufs *ufs = ufshcd_get_variant(hba);
+
+	if (ufs->opts & EXYNOS_UFS_OPT_PHY_ON_IN_HIBERN8)
+		return ufshcd_is_link_off(hba);
+
+	return !ufshcd_is_link_active(hba);
+}
+
 static int exynos_ufs_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 	enum ufs_notify_change_status status)
 {
@@ -1719,7 +2036,7 @@ static int exynos_ufs_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 	if (ufs->drv_data->suspend)
 		ufs->drv_data->suspend(ufs);
 
-	if (!ufshcd_is_link_active(hba))
+	if (exynos_ufs_phy_off_while_suspended(hba))
 		phy_power_off(ufs->phy);
 
 	return 0;
@@ -1729,11 +2046,13 @@ static int exynos_ufs_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 {
 	struct exynos_ufs *ufs = ufshcd_get_variant(hba);
 
-	if (!ufshcd_is_link_active(hba))
+	if (exynos_ufs_phy_off_while_suspended(hba))
 		phy_power_on(ufs->phy);
 
 	exynos_ufs_config_smu(ufs);
 	exynos_ufs_fmp_resume(hba);
+	if (ufs->drv_data->resume)
+		ufs->drv_data->resume(ufs);
 	return 0;
 }
 
@@ -2122,6 +2441,66 @@ static const struct exynos_ufs_drv_data exynos_ufs_drvs = {
 	.post_pwr_change	= exynos7_ufs_post_pwr_change,
 };
 
+/* Samsung's constants, as for the Exynos 7; the option suite is the 8890's */
+static struct exynos_ufs_uic_attr exynos8890_uic_attr = {
+	.tx_trailingclks		= 0x10,
+	.tx_dif_p_nsec			= 3000000,	/* unit: ns */
+	.tx_dif_n_nsec			= 1000000,	/* unit: ns */
+	.tx_high_z_cnt_nsec		= 20000,	/* unit: ns */
+	.tx_base_unit_nsec		= 100000,	/* unit: ns */
+	.tx_gran_unit_nsec		= 4000,		/* unit: ns */
+	.tx_sleep_cnt			= 1000,		/* unit: ns */
+	.tx_min_activatetime		= 0xa,
+	.rx_filler_enable		= 0x2,
+	.rx_dif_p_nsec			= 1000000,	/* unit: ns */
+	.rx_hibern8_wait_nsec		= 4000000,	/* unit: ns */
+	.rx_base_unit_nsec		= 100000,	/* unit: ns */
+	.rx_gran_unit_nsec		= 4000,		/* unit: ns */
+	.rx_sleep_cnt			= 1280,		/* unit: ns */
+	.rx_stall_cnt			= 320,		/* unit: ns */
+	.rx_hs_g1_sync_len_cap		= SYNC_LEN_COARSE(0xf),
+	.rx_hs_g2_sync_len_cap		= SYNC_LEN_COARSE(0xf),
+	.rx_hs_g3_sync_len_cap		= SYNC_LEN_COARSE(0xf),
+	.rx_hs_g1_prep_sync_len_cap	= PREP_LEN(0xf),
+	.rx_hs_g2_prep_sync_len_cap	= PREP_LEN(0xf),
+	.rx_hs_g3_prep_sync_len_cap	= PREP_LEN(0xf),
+	.pa_dbg_clk_period_off		= PA_DBG_CLK_PERIOD,
+	.pa_dbg_opt_suite1_val		= 0x2e030103,
+	.pa_dbg_opt_suite1_off		= PA_DBG_OPTION_SUITE,
+};
+
+/*
+ * Samsung's quirks are BROKEN_DWORD_UTRD (PRDT_BYTE_GRAN), BROKEN_REQ_LIST_CLR,
+ * SKIP_INTR_AGGR and USE_ABORT_TASK (no counterpart here); its ufshcd.c takes
+ * OCS_FATAL_ERROR like OCS_SUCCESS.  It enables the host by HCE, not by DME
+ * commands as the Exynos 7 entry does.
+ */
+static const struct exynos_ufs_drv_data exynos8890_ufs_drvs = {
+	.uic_attr		= &exynos8890_uic_attr,
+	.quirks			= UFSHCD_QUIRK_PRDT_BYTE_GRAN |
+				  UFSHCI_QUIRK_BROKEN_REQ_LIST_CLR |
+				  UFSHCI_QUIRK_SKIP_RESET_INTR_AGGR |
+				  UFSHCD_QUIRK_BROKEN_OCS_FATAL_ERROR |
+				  UFSHCD_QUIRK_SKIP_DEF_UNIPRO_TIMEOUT_SETTING,
+	.opts			= EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL |
+				  EXYNOS_UFS_OPT_BROKEN_RX_SEL_IDX |
+				  EXYNOS_UFS_OPT_SKIP_CONNECTION_ESTAB |
+				  EXYNOS_UFS_OPT_SEPARATE_PCLK |
+				  EXYNOS_UFS_OPT_OWN_L2_TIMERS |
+				  EXYNOS_UFS_OPT_PHY_ON_IN_HIBERN8,
+	.clk_stop_mask		= EXYNOS8890_CLK_STOP_MASK,
+	.max_lanes		= UFS_LANE_1,
+	.drv_init		= exynos8890_ufs_drv_init,
+	.config_smu		= exynos8890_ufs_config_smu,
+	.pre_link		= exynos8890_ufs_pre_link,
+	.pre_link_late		= exynos8890_ufs_pre_link_late,
+	.post_link		= exynos8890_ufs_post_link,
+	.pre_pwr_change		= exynos8890_ufs_pre_pwr_change,
+	.pre_pwr_change_late	= exynos8890_ufs_pre_pwr_change_late,
+	.suspend		= exynos8890_ufs_suspend,
+	.resume			= exynos8890_ufs_resume,
+};
+
 static struct exynos_ufs_uic_attr gs101_uic_attr = {
 	.tx_trailingclks		= 0xff,
 	.pa_dbg_opt_suite1_val		= 0x90913C1C,
@@ -2198,6 +2577,8 @@ static const struct of_device_id exynos_ufs_of_match[] = {
 	  .data	      = &gs101_ufs_drvs },
 	{ .compatible = "samsung,exynos7-ufs",
 	  .data	      = &exynos_ufs_drvs },
+	{ .compatible = "samsung,exynos8890-ufs",
+	  .data	      = &exynos8890_ufs_drvs },
 	{ .compatible = "samsung,exynosautov9-ufs",
 	  .data	      = &exynosauto_ufs_drvs },
 	{ .compatible = "samsung,exynosautov9-ufs-vh",

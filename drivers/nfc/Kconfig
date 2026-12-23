@@ -69,5 +69,15 @@ source "drivers/nfc/st21nfca/Kconfig"
 source "drivers/nfc/st-nci/Kconfig"
 source "drivers/nfc/nxp-nci/Kconfig"
 source "drivers/nfc/s3fwrn5/Kconfig"
+
+config NFC_S3FWRN5_RAW
+	tristate "Samsung S3FWRN5 I2C transport for userspace NCI"
+	depends on I2C && GPIOLIB && NFC_S3FWRN5_I2C=n
+	help
+	  Expose the Samsung sec-nfc interface for systems where userspace
+	  handles NCI and the host supplies the requested reference clock.
+	  The Linux NCI driver must not claim the same controller.
+	  If built as a module, this driver is called sec-nfc.
+
 source "drivers/nfc/st95hf/Kconfig"
 endmenu

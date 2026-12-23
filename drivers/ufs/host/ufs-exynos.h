@@ -182,17 +182,28 @@ struct exynos_ufs_drv_data {
 	unsigned int quirks;
 	unsigned int opts;
 	u32 iocc_mask;
+	/* bits of HCI_CLKSTOP_CTRL this SoC has; 0: CLK_STOP_MASK */
+	u32 clk_stop_mask;
+	/* highest number of lanes to ask for; 0: no limit */
+	u32 max_lanes;
 	/* SoC's specific operations */
 	int (*drv_init)(struct exynos_ufs *ufs);
+	void (*config_smu)(struct exynos_ufs *ufs);
 	int (*pre_link)(struct exynos_ufs *ufs);
+	/* after the PHY's own registers are written, before link startup */
+	int (*pre_link_late)(struct exynos_ufs *ufs);
 	int (*post_link)(struct exynos_ufs *ufs);
 	int (*pre_pwr_change)(struct exynos_ufs *ufs,
 				struct ufs_pa_layer_attr *pwr);
+	/* after the PHY's own registers are written for the new mode */
+	int (*pre_pwr_change_late)(struct exynos_ufs *ufs,
+				   struct ufs_pa_layer_attr *pwr);
 	int (*post_pwr_change)(struct exynos_ufs *ufs,
 			       const struct ufs_pa_layer_attr *pwr);
 	int (*pre_hce_enable)(struct exynos_ufs *ufs);
 	int (*post_hce_enable)(struct exynos_ufs *ufs);
 	int (*suspend)(struct exynos_ufs *ufs);
+	int (*resume)(struct exynos_ufs *ufs);
 };
 
 struct ufs_phy_time_cfg {
@@ -245,6 +256,12 @@ struct exynos_ufs {
 #define EXYNOS_UFS_OPT_SKIP_CONFIG_PHY_ATTR	BIT(5)
 #define EXYNOS_UFS_OPT_UFSPR_SECURE		BIT(6)
 #define EXYNOS_UFS_OPT_TIMER_TICK_SELECT	BIT(7)
+/* the UniPro APB clock is a clock of its own ("sclk_unipro_cfg") */
+#define EXYNOS_UFS_OPT_SEPARATE_PCLK		BIT(8)
+/* the variant sets the data link layer timeouts in pre_pwr_change() */
+#define EXYNOS_UFS_OPT_OWN_L2_TIMERS		BIT(9)
+/* the PHY keeps its power while the link is in hibern8 */
+#define EXYNOS_UFS_OPT_PHY_ON_IN_HIBERN8	BIT(10)
 };
 
 #define for_each_ufs_rx_lane(ufs, i) \

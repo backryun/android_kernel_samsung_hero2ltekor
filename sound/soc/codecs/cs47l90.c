@@ -426,6 +426,18 @@ SOC_DOUBLE("SPKDAT1 Switch", MADERA_PDM_SPK1_CTRL_1, MADERA_SPK1L_MUTE_SHIFT,
 SOC_ENUM("Output Ramp Up", madera_out_vi_ramp),
 SOC_ENUM("Output Ramp Down", madera_out_vd_ramp),
 
+/*
+ * Dynamic range enhancement of the headphone outputs, on for every output
+ * after reset.  Bits 5..0 of both registers: OUT3L, OUT3R, OUT2L, OUT2R,
+ * OUT1L, OUT1R.
+ */
+SOC_DOUBLE("HPOUT1 DRE Switch", MADERA_DRE_ENABLE, 1, 0, 1, 0),
+SOC_DOUBLE("HPOUT2 DRE Switch", MADERA_DRE_ENABLE, 3, 2, 1, 0),
+SOC_DOUBLE("HPOUT3 DRE Switch", MADERA_DRE_ENABLE, 5, 4, 1, 0),
+SOC_DOUBLE("HPOUT1 EDRE Switch", MADERA_EDRE_ENABLE, 1, 0, 1, 0),
+SOC_DOUBLE("HPOUT2 EDRE Switch", MADERA_EDRE_ENABLE, 3, 2, 1, 0),
+SOC_DOUBLE("HPOUT3 EDRE Switch", MADERA_EDRE_ENABLE, 5, 4, 1, 0),
+
 SOC_SINGLE("Noise Gate Switch", MADERA_NOISE_GATE_CONTROL,
 	   MADERA_NGATE_ENA_SHIFT, 1, 0),
 SOC_SINGLE_TLV("Noise Gate Threshold Volume", MADERA_NOISE_GATE_CONTROL,

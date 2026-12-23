@@ -72,6 +72,7 @@ struct samsung_pwm_channel {
  * @variant:		local copy of hardware variant data
  * @inverter_mask:	inverter status for all channels - one bit per channel
  * @disabled_mask:	disabled status for all channels - one bit per channel
+ * @clear_prescalers:	the prescalers are cleared at probe and resume
  * @base:		base address of mapped PWM registers
  * @base_clk:		base clock used to drive the timers
  * @tclk0:		external clock 0 (can be ERR_PTR if not present)
@@ -82,6 +83,7 @@ struct samsung_pwm_chip {
 	struct samsung_pwm_variant variant;
 	u8 inverter_mask;
 	u8 disabled_mask;
+	bool clear_prescalers;
 
 	void __iomem *base;
 	struct clk *base_clk;
@@ -537,11 +539,31 @@ static int pwm_samsung_parse_dt(struct pwm_chip *chip)
 }
 #endif
 
+/*
+ * Exynos8890: the boot loader leaves prescaler 0 at 65, which turns the
+ * 26 MHz timer clock into 394 kHz.  A 26 kHz period then has 14 steps, too
+ * coarse for the vibrator, which needs its frequency within a few percent.
+ * Samsung's kernel clears both prescalers when it sets up the timer clocks.
+ */
+static void pwm_samsung_clear_prescalers(struct samsung_pwm_chip *our_chip)
+{
+	unsigned long flags;
+	u32 reg;
+
+	spin_lock_irqsave(&samsung_pwm_lock, flags);
+	reg = readl(our_chip->base + REG_TCFG0);
+	reg &= ~(TCFG0_PRESCALER_MASK |
+		 (TCFG0_PRESCALER_MASK << TCFG0_PRESCALER1_SHIFT));
+	writel(reg, our_chip->base + REG_TCFG0);
+	spin_unlock_irqrestore(&samsung_pwm_lock, flags);
+}
+
 static int pwm_samsung_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct samsung_pwm_chip *our_chip;
 	struct pwm_chip *chip;
+	struct clk *bus_clk;
 	unsigned int chan;
 	int ret;
 
@@ -575,6 +597,22 @@ static int pwm_samsung_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(our_chip->base_clk),
 				     "failed to get timer base clk\n");
 
+	/*
+	 * Exynos8890: the timers count from a clock of their own (the
+	 * oscillator behind a gate, "timers" here) and the registers are on
+	 * a separately gated bus clock.  Where the bus clock is also the
+	 * timer clock there is no "pclk".
+	 */
+	bus_clk = devm_clk_get_optional_enabled(&pdev->dev, "pclk");
+	if (IS_ERR(bus_clk))
+		return dev_err_probe(dev, PTR_ERR(bus_clk),
+				     "failed to get bus clk\n");
+
+	our_chip->clear_prescalers =
+		of_device_is_compatible(dev->of_node, "samsung,exynos8890-pwm");
+	if (our_chip->clear_prescalers)
+		pwm_samsung_clear_prescalers(our_chip);
+
 	for (chan = 0; chan < SAMSUNG_PWM_NUM; ++chan)
 		if (our_chip->variant.output_mask & BIT(chan))
 			pwm_samsung_set_invert(our_chip, chan, true);
@@ -602,6 +640,9 @@ static int pwm_samsung_resume(struct device *dev)
 	struct pwm_chip *chip = dev_get_drvdata(dev);
 	struct samsung_pwm_chip *our_chip = to_samsung_pwm_chip(chip);
 	unsigned int i;
+
+	if (our_chip->clear_prescalers)
+		pwm_samsung_clear_prescalers(our_chip);
 
 	for (i = 0; i < SAMSUNG_PWM_NUM; i++) {
 		struct pwm_device *pwm = &chip->pwms[i];

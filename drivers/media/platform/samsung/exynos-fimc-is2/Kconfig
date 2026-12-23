@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_EXYNOS_FIMC_IS2
+	tristate "Samsung Exynos 8890 FIMC-IS2 camera subsystem (Samsung's driver)"
+	depends on VIDEO_DEV && I2C && SPI
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on COMMON_CLK && OF && PM
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	select VIDEOBUF2_V4L2
+	select VIDEOBUF2_DMA_CONTIG
+	select FW_LOADER
+	select SOC_EXYNOS8890
+	select EXYNOS_FIMC_IS
+	select FIMC_IS_V4_3_0
+	select EXYNOS_MIPI_CSIS
+	select EXYNOS_DEVICE_MIPI_CSIS_VER2
+	select CSIS_V4_1
+	select USE_CSI_DMAOUT_FEATURE
+	select EXYNOS_FIMC_BNS
+	select FIMC_BNS_V4_20_0
+	select VENDER_FEATURE
+	select VENDER_MCD
+	select CAMERA_GRACE
+	select CAMERA_EEPROM_SUPPORT_FRONT
+	select COMPANION_USE
+	select COMPANION_C3_USE
+	select COMPANION_DCDC_USE
+	select COMPANION_FACTORY_VALIDATION
+	select PREPROCESSOR_STANDBY_USE
+	select SENSOR_RETENTION_USE
+	select OIS_USE
+	select OIS_USE_RUMBA_S4
+	select AF_HOST_CONTROL
+	select USE_HW_API_COMMON
+	help
+	  Samsung's own driver for the camera subsystem of the Exynos 8890
+	  (Galaxy S7 / S7 edge), taken from the vendor kernel and adapted:
+	  the sensor interfaces (MIPI CSI-2 receivers, BNS), the image
+	  processor that runs Samsung's firmware on a core of its own, the
+	  companion chip, the optical stabiliser and the calibration
+	  memories of the camera modules.  It keeps the video nodes and the
+	  /sys/class/camera files the phone's camera HAL expects.
+
+	  The configuration is the one of the Galaxy S7 edge with the
+	  camera user space of the Galaxy Note FE: rear IMX260 or S5K2L1
+	  behind the companion chip C3, front S5K4E6.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called exynos-fimc-is2.
+
+# The fixed configuration of the driver.  Samsung's sources test these names;
+# they were choices of the vendor kernel.  None is visible: the only supported
+# combination is the one selected above.
+config SOC_EXYNOS8890
+	bool
+
+config EXYNOS_FIMC_IS
+	bool
+
+config FIMC_IS_V4_3_0
+	bool
+
+config EXYNOS_MIPI_CSIS
+	bool
+
+config EXYNOS_DEVICE_MIPI_CSIS_VER2
+	bool
+
+config CSIS_V4_1
+	bool
+
+config USE_CSI_DMAOUT_FEATURE
+	bool
+
+config EXYNOS_FIMC_BNS
+	bool
+
+config FIMC_BNS_V4_20_0
+	bool
+
+config VENDER_FEATURE
+	bool
+
+config VENDER_MCD
+	bool
+
+config CAMERA_GRACE
+	bool
+
+config CAMERA_EEPROM_SUPPORT_FRONT
+	bool
+
+config COMPANION_USE
+	bool
+
+config COMPANION_C3_USE
+	bool
+
+config COMPANION_DCDC_USE
+	bool
+
+config COMPANION_FACTORY_VALIDATION
+	bool
+
+config PREPROCESSOR_STANDBY_USE
+	bool
+
+config SENSOR_RETENTION_USE
+	bool
+
+config OIS_USE
+	bool
+
+config OIS_USE_RUMBA_S4
+	bool
+
+config AF_HOST_CONTROL
+	bool
+
+config USE_HW_API_COMMON
+	bool

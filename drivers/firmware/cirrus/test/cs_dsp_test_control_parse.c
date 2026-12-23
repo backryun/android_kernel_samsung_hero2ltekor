@@ -1198,6 +1198,8 @@ static void cs_dsp_ctl_squash_reloaded_controls(struct kunit *test)
 
 	/* Create some algorithms with a control */
 	for (i = 0; i < ARRAY_SIZE(cs_dsp_ctl_parse_test_algs); i++) {
+		/* V1 ignores this field even when firmware populates it. */
+		def.fullname = i & 1 ? "Dummy" : NULL;
 		cs_dsp_mock_wmfw_start_alg_info_block(local->wmfw_builder,
 						      cs_dsp_ctl_parse_test_algs[i].id,
 						      "dummyalg", NULL);

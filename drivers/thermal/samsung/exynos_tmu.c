@@ -18,7 +18,9 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
+#include <linux/mfd/syscon.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/thermal.h>
 
@@ -116,6 +118,26 @@
 #define EXYNOS7_EMUL_DATA_SHIFT			7
 #define EXYNOS7_EMUL_DATA_MASK			0x1ff
 
+/*
+ * Exynos8890 specific registers.  Thresholds, interrupt and emulation
+ * registers are laid out as on Exynos7: eight rising and eight falling
+ * levels of 9 bits, two per register, level 7 in the upper half of
+ * EXYNOS7_THD_TEMP_RISE7_6.  Level 7 is the one wired to the hardware trip.
+ */
+#define EXYNOS8890_TMU_REG_TRIMINFO1		0x4
+#define EXYNOS8890_TRIMINFO_85_SHIFT		9
+#define EXYNOS8890_TRIMINFO_VREF_SHIFT		18
+#define EXYNOS8890_TRIMINFO_VREF_MASK		0x1f
+#define EXYNOS8890_TRIMINFO_CALIB_SEL		BIT(23)
+#define EXYNOS8890_TRIMINFO1_SLOPE_SHIFT	18
+#define EXYNOS8890_TRIMINFO1_SLOPE_MASK		0xf
+#define EXYNOS8890_TMU_STATUS_VALID_P0		BIT(12)
+#define EXYNOS8890_THD_TEMP_RISE7_SHIFT		16
+
+/* PMU: lets a TMU trip pull PS_HOLD low, which makes the PMIC cut the power */
+#define EXYNOS8890_PMU_PS_HOLD_CONTROL		0x330c
+#define EXYNOS8890_PS_HOLD_ENABLE_HW_TRIP	BIT(31)
+
 #define EXYNOS_FIRST_POINT_TRIM			25
 #define EXYNOS_SECOND_POINT_TRIM		85
 
@@ -133,6 +155,7 @@ enum soc_type {
 	SOC_ARCH_EXYNOS5420_TRIMINFO,
 	SOC_ARCH_EXYNOS5433,
 	SOC_ARCH_EXYNOS7,
+	SOC_ARCH_EXYNOS8890,
 };
 
 /**
@@ -159,6 +182,10 @@ enum soc_type {
  *	0 < reference_voltage <= 31
  * @tzd: pointer to thermal_zone_device structure
  * @enabled: current status of TMU device
+ * @check_valid: the sensor only delivers data while its probe is powered
+ *	(Exynos8890 GPU and ISP sensors); the status register tells
+ * @no_hw_trip: do not arm the hardware trip of this sensor (Exynos8890 ISP)
+ * @pmu: PMU regmap, for the hardware trip enable of the Exynos8890
  * @tmu_set_low_temp: SoC specific method to set trip (falling threshold)
  * @tmu_set_high_temp: SoC specific method to set trip (rising threshold)
  * @tmu_set_crit_temp: SoC specific method to set critical temperature
@@ -186,6 +213,9 @@ struct exynos_tmu_data {
 	u8 reference_voltage;
 	struct thermal_zone_device *tzd;
 	bool enabled;
+	bool check_valid;
+	bool no_hw_trip;
+	struct regmap *pmu;
 
 	void (*tmu_set_low_temp)(struct exynos_tmu_data *data, u8 temp);
 	void (*tmu_set_high_temp)(struct exynos_tmu_data *data, u8 temp);
@@ -277,17 +307,56 @@ static int exynos_tmu_initialize(struct platform_device *pdev)
 	return ret;
 }
 
+static int exynos_tmu_highest_crit(struct thermal_trip *trip, void *arg)
+{
+	int *temp = arg;
+
+	if (trip->type == THERMAL_TRIP_CRITICAL && trip->temperature > *temp)
+		*temp = trip->temperature;
+
+	return 0;
+}
+
 static int exynos_thermal_zone_configure(struct platform_device *pdev)
 {
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 	struct thermal_zone_device *tzd = data->tzd;
 	int ret, temp;
 
-	ret = thermal_zone_get_crit_temp(tzd, &temp);
+	/*
+	 * Exynos8890: Samsung's kernel gives the ISP sensor no hardware trip
+	 * (its stock trip table has four throttling levels and nothing
+	 * else), and the sensor only delivers data while the camera is
+	 * powered.  A critical trip of such a zone is handled by the thermal
+	 * core alone.
+	 */
+	if (data->no_hw_trip)
+		return 0;
+
+	/*
+	 * Exynos8890: a zone may have two critical trips, the lower one for
+	 * the kernel's orderly power-off and a higher one as the backstop
+	 * for a kernel that no longer reacts.  The hardware trip is the
+	 * highest; with a single critical trip it is that one, as on the
+	 * other SoCs.
+	 */
+	if (data->soc == SOC_ARCH_EXYNOS8890) {
+		temp = INT_MIN;
+		thermal_zone_for_each_trip(tzd, exynos_tmu_highest_crit, &temp);
+		ret = temp == INT_MIN ? -EINVAL : 0;
+	} else {
+		ret = thermal_zone_get_crit_temp(tzd, &temp);
+	}
 	if (ret) {
 		/* FIXME: Remove this special case */
 		if (data->soc == SOC_ARCH_EXYNOS5433)
 			return 0;
+
+		if (data->soc == SOC_ARCH_EXYNOS8890) {
+			dev_info(&pdev->dev,
+				 "no critical trip, hardware trip not armed\n");
+			return 0;
+		}
 
 		dev_err(&pdev->dev,
 			"No CRITICAL trip point defined in device tree!\n");
@@ -298,6 +367,13 @@ static int exynos_thermal_zone_configure(struct platform_device *pdev)
 	clk_enable(data->clk);
 
 	data->tmu_set_crit_temp(data, temp / MCELSIUS);
+	if (data->soc == SOC_ARCH_EXYNOS8890)
+		dev_dbg(&pdev->dev,
+			"hardware trip at %d C: control %#x inten %#x rise7_6 %#x\n",
+			temp / MCELSIUS,
+			readl(data->base + EXYNOS_TMU_REG_CONTROL),
+			readl(data->base + EXYNOS7_TMU_REG_INTEN),
+			readl(data->base + EXYNOS7_THD_TEMP_RISE7_6));
 
 	clk_disable(data->clk);
 	mutex_unlock(&data->lock);
@@ -355,8 +431,9 @@ static void exynos_tmu_update_temp(struct exynos_tmu_data *data, int reg_off,
 	u32 th;
 
 	tmu_temp_mask =
-		(data->soc == SOC_ARCH_EXYNOS7) ? EXYNOS7_TMU_TEMP_MASK
-						: EXYNOS_TMU_TEMP_MASK;
+		(data->soc == SOC_ARCH_EXYNOS7 ||
+		 data->soc == SOC_ARCH_EXYNOS8890) ? EXYNOS7_TMU_TEMP_MASK
+						   : EXYNOS_TMU_TEMP_MASK;
 
 	th = readl(data->base + reg_off);
 	th &= ~(tmu_temp_mask << bit_off);
@@ -573,6 +650,29 @@ static void exynos7_tmu_set_crit_temp(struct exynos_tmu_data *data, u8 temp)
 			      EXYNOS7_TMU_INTEN_RISE0_SHIFT + 7, true);
 }
 
+/*
+ * Exynos8890: level 7 is the hardware trip.  Samsung's driver writes its
+ * threshold, enables its interrupt like that of every level it uses and sets
+ * the trip enable bit of the control register; the PMU then needs
+ * ENABLE_HW_TRIP in PS_HOLD_CONTROL to act on the trip signal, which
+ * Samsung's power management code sets once at boot.  When the sensor reaches
+ * the threshold PS_HOLD drops and the PMIC cuts the power, whatever the
+ * kernel is doing.
+ */
+static void exynos8890_tmu_set_crit_temp(struct exynos_tmu_data *data, u8 temp)
+{
+	if (data->pmu)
+		regmap_set_bits(data->pmu, EXYNOS8890_PMU_PS_HOLD_CONTROL,
+				EXYNOS8890_PS_HOLD_ENABLE_HW_TRIP);
+
+	exynos_tmu_update_temp(data, EXYNOS7_THD_TEMP_RISE7_6,
+			       EXYNOS8890_THD_TEMP_RISE7_SHIFT, temp);
+	exynos_tmu_update_bit(data, EXYNOS7_TMU_REG_INTEN,
+			      EXYNOS7_TMU_INTEN_RISE0_SHIFT + 7, true);
+	exynos_tmu_update_bit(data, EXYNOS_TMU_REG_CONTROL,
+			      EXYNOS_TMU_THERM_TRIP_EN_SHIFT, true);
+}
+
 static void exynos7_tmu_initialize(struct platform_device *pdev)
 {
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
@@ -580,6 +680,69 @@ static void exynos7_tmu_initialize(struct platform_device *pdev)
 
 	trim_info = readl(data->base + EXYNOS_TMU_REG_TRIMINFO);
 	sanitize_temp_error(data, trim_info);
+}
+
+/*
+ * Exynos8890.  Calibration layout as in Samsung's driver for this SoC:
+ * TRIMINFO[8:0] is the 25 degree code, [17:9] the 85 degree code, bit 23
+ * selects two point calibration, [22:18] is the reference voltage setting;
+ * TRIMINFO1[21:18] is the buffer slope setting.
+ *
+ * Nothing is written here.  Thresholds, interrupt enables and the hardware
+ * trip are reported as found; exynos_set_trips() and
+ * exynos8890_tmu_set_crit_temp() program them afterwards.
+ */
+static void exynos8890_tmu_initialize(struct platform_device *pdev)
+{
+	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
+	u32 trim_info, trim_info1, con, rise;
+
+	trim_info = readl(data->base + EXYNOS_TMU_REG_TRIMINFO);
+	trim_info1 = readl(data->base + EXYNOS8890_TMU_REG_TRIMINFO1);
+
+	data->temp_error1 = trim_info & EXYNOS7_TMU_TEMP_MASK;
+	data->temp_error2 = (trim_info >> EXYNOS8890_TRIMINFO_85_SHIFT) &
+				EXYNOS7_TMU_TEMP_MASK;
+	data->cal_type = (trim_info & EXYNOS8890_TRIMINFO_CALIB_SEL) ?
+			TYPE_TWO_POINT_TRIMMING : TYPE_ONE_POINT_TRIMMING;
+
+	if (!data->temp_error1) {
+		dev_warn(&pdev->dev, "no calibration data, using %u\n",
+			 data->efuse_value);
+		data->temp_error1 = data->efuse_value;
+		data->cal_type = TYPE_ONE_POINT_TRIMMING;
+	}
+
+	if (data->cal_type == TYPE_TWO_POINT_TRIMMING &&
+	    data->temp_error2 <= data->temp_error1) {
+		dev_warn(&pdev->dev,
+			 "implausible 85 degree code %u (25 degree code %u), using one point\n",
+			 data->temp_error2, data->temp_error1);
+		data->cal_type = TYPE_ONE_POINT_TRIMMING;
+	}
+
+	data->reference_voltage = (trim_info >> EXYNOS8890_TRIMINFO_VREF_SHIFT) &
+					EXYNOS8890_TRIMINFO_VREF_MASK;
+	data->gain = (trim_info1 >> EXYNOS8890_TRIMINFO1_SLOPE_SHIFT) &
+			EXYNOS8890_TRIMINFO1_SLOPE_MASK;
+
+	con = readl(data->base + EXYNOS_TMU_REG_CONTROL);
+	rise = readl(data->base + EXYNOS7_THD_TEMP_RISE7_6);
+
+	dev_info(&pdev->dev,
+		 "triminfo %#x %#x: %d point, codes %u/%u, vref %u, slope %u\n",
+		 trim_info, trim_info1,
+		 data->cal_type == TYPE_TWO_POINT_TRIMMING ? 2 : 1,
+		 data->temp_error1, data->temp_error2,
+		 data->reference_voltage, data->gain);
+	dev_info(&pdev->dev,
+		 "as found: control %#x status %#x inten %#x rise7_6 %#x\n",
+		 con, readl(data->base + EXYNOS_TMU_REG_STATUS),
+		 readl(data->base + EXYNOS7_TMU_REG_INTEN), rise);
+	dev_info(&pdev->dev, "as found: hardware trip %s, level 7 at %d C\n",
+		 con & BIT(EXYNOS_TMU_THERM_TRIP_EN_SHIFT) ? "armed" : "not armed",
+		 code_to_temp(data, (rise >> EXYNOS8890_THD_TEMP_RISE7_SHIFT) &
+				    EXYNOS7_TMU_TEMP_MASK));
 }
 
 static void exynos4210_tmu_control(struct platform_device *pdev, bool on)
@@ -633,6 +796,29 @@ static void exynos7_tmu_control(struct platform_device *pdev, bool on)
 	writel(con, data->base + EXYNOS_TMU_REG_CONTROL);
 }
 
+/*
+ * Exynos8890: reference voltage and slope from the fuses, noise cancel mode
+ * and core enable, as Samsung's driver does.  Switching the sensor off also
+ * disarms the hardware trip, as in that driver; switching it on leaves the
+ * trip enable bit alone, exynos8890_tmu_set_crit_temp() arms it.
+ */
+static void exynos8890_tmu_control(struct platform_device *pdev, bool on)
+{
+	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
+	unsigned int con;
+
+	con = get_con_reg(data, readl(data->base + EXYNOS_TMU_REG_CONTROL));
+
+	if (on) {
+		con |= BIT(EXYNOS_TMU_CORE_EN_SHIFT);
+	} else {
+		con &= ~BIT(EXYNOS_TMU_CORE_EN_SHIFT);
+		con &= ~BIT(EXYNOS_TMU_THERM_TRIP_EN_SHIFT);
+	}
+
+	writel(con, data->base + EXYNOS_TMU_REG_CONTROL);
+}
+
 static int exynos_get_temp(struct thermal_zone_device *tz, int *temp)
 {
 	struct exynos_tmu_data *data = thermal_zone_device_priv(tz);
@@ -651,7 +837,13 @@ static int exynos_get_temp(struct thermal_zone_device *tz, int *temp)
 	clk_enable(data->clk);
 
 	value = data->tmu_read(data);
-	if (value < 0)
+	if (value == -ENODATA && data->check_valid)
+		/*
+		 * The probe is not powered.  Not an error: the core keeps
+		 * polling and sets the trips up once there is a reading.
+		 */
+		*temp = THERMAL_TEMP_INVALID;
+	else if (value < 0)
 		ret = value;
 	else
 		*temp = code_to_temp(data, value) * MCELSIUS;
@@ -716,7 +908,7 @@ static int exynos_tmu_set_emulation(struct thermal_zone_device *tz, int temp)
 	struct exynos_tmu_data *data = thermal_zone_device_priv(tz);
 	int ret = -EINVAL;
 
-	if (data->soc == SOC_ARCH_EXYNOS4210)
+	if (data->soc == SOC_ARCH_EXYNOS4210 || !data->tmu_set_emulation)
 		goto out;
 
 	if (temp && temp < MCELSIUS)
@@ -756,6 +948,16 @@ static int exynos7_tmu_read(struct exynos_tmu_data *data)
 		EXYNOS7_TMU_TEMP_MASK;
 }
 
+static int exynos8890_tmu_read(struct exynos_tmu_data *data)
+{
+	if (data->check_valid &&
+	    !(readl(data->base + EXYNOS_TMU_REG_STATUS) &
+	      EXYNOS8890_TMU_STATUS_VALID_P0))
+		return -ENODATA;
+
+	return exynos7_tmu_read(data);
+}
+
 static irqreturn_t exynos_tmu_threaded_irq(int irq, void *id)
 {
 	struct exynos_tmu_data *data = id;
@@ -782,7 +984,8 @@ static void exynos4210_tmu_clear_irqs(struct exynos_tmu_data *data)
 	if (data->soc == SOC_ARCH_EXYNOS5260) {
 		tmu_intstat = EXYNOS5260_TMU_REG_INTSTAT;
 		tmu_intclear = EXYNOS5260_TMU_REG_INTCLEAR;
-	} else if (data->soc == SOC_ARCH_EXYNOS7) {
+	} else if (data->soc == SOC_ARCH_EXYNOS7 ||
+		   data->soc == SOC_ARCH_EXYNOS8890) {
 		tmu_intstat = EXYNOS7_TMU_REG_INTPEND;
 		tmu_intclear = EXYNOS7_TMU_REG_INTPEND;
 	} else if (data->soc == SOC_ARCH_EXYNOS5433) {
@@ -833,6 +1036,9 @@ static const struct of_device_id exynos_tmu_match[] = {
 	}, {
 		.compatible = "samsung,exynos7-tmu",
 		.data = (const void *)SOC_ARCH_EXYNOS7,
+	}, {
+		.compatible = "samsung,exynos8890-tmu",
+		.data = (const void *)SOC_ARCH_EXYNOS8890,
 	},
 	{ },
 };
@@ -944,6 +1150,40 @@ static int exynos_map_dt_data(struct platform_device *pdev)
 		data->efuse_value = 75;
 		data->min_efuse_value = 15;
 		data->max_efuse_value = 100;
+		break;
+	case SOC_ARCH_EXYNOS8890:
+		/*
+		 * Threshold levels 0 (falling) and 1 (rising) as on Exynos7.
+		 * No emulation: an emulated temperature at the critical trip
+		 * would fire the hardware trip and cut the power.
+		 */
+		data->tmu_set_low_temp = exynos7_tmu_set_low_temp;
+		data->tmu_set_high_temp = exynos7_tmu_set_high_temp;
+		data->tmu_disable_low = exynos7_tmu_disable_low;
+		data->tmu_disable_high = exynos7_tmu_disable_high;
+		data->tmu_set_crit_temp = exynos8890_tmu_set_crit_temp;
+		data->tmu_initialize = exynos8890_tmu_initialize;
+		data->tmu_control = exynos8890_tmu_control;
+		data->tmu_read = exynos8890_tmu_read;
+		data->tmu_clear_irqs = exynos4210_tmu_clear_irqs;
+		data->efuse_value = 50;
+		data->check_valid =
+			of_property_read_bool(pdev->dev.of_node,
+					      "samsung,check-valid");
+		data->no_hw_trip =
+			of_property_read_bool(pdev->dev.of_node,
+					      "samsung,no-hw-trip");
+		if (!data->no_hw_trip) {
+			data->pmu = syscon_regmap_lookup_by_phandle(
+					pdev->dev.of_node,
+					"samsung,syscon-phandle");
+			if (IS_ERR(data->pmu)) {
+				dev_warn(&pdev->dev,
+					 "no PMU (%ld), a hardware trip may have no effect\n",
+					 PTR_ERR(data->pmu));
+				data->pmu = NULL;
+			}
+		}
 		break;
 	default:
 		dev_err(&pdev->dev, "Platform not supported\n");
@@ -1059,9 +1299,20 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 		goto err_clk_sec;
 	}
 
+	/*
+	 * Samsung's kernel never gates the bus clock of the Exynos8890 TMU;
+	 * keep it running here too instead of only around register accesses.
+	 */
+	if (data->soc == SOC_ARCH_EXYNOS8890) {
+		ret = clk_enable(data->clk);
+		if (ret)
+			goto err_unprepare_clk;
+	}
+
 	switch (data->soc) {
 	case SOC_ARCH_EXYNOS5433:
 	case SOC_ARCH_EXYNOS7:
+	case SOC_ARCH_EXYNOS8890:
 		data->sclk = devm_clk_get(dev, "tmu_sclk");
 		if (IS_ERR(data->sclk)) {
 			ret = dev_err_probe(dev, PTR_ERR(data->sclk), "Failed to get sclk\n");
@@ -1097,6 +1348,13 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 		goto err_sclk;
 	}
 
+	if (data->soc == SOC_ARCH_EXYNOS8890)
+		dev_info(dev, "hardware trip %s (control %#x, rise7_6 %#x)\n",
+			 readl(data->base + EXYNOS_TMU_REG_CONTROL) &
+			 BIT(EXYNOS_TMU_THERM_TRIP_EN_SHIFT) ? "armed" : "not armed",
+			 readl(data->base + EXYNOS_TMU_REG_CONTROL),
+			 readl(data->base + EXYNOS7_THD_TEMP_RISE7_6));
+
 	ret = devm_request_threaded_irq(dev, data->irq, NULL,
 					exynos_tmu_threaded_irq,
 					IRQF_TRIGGER_RISING
@@ -1113,6 +1371,9 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 err_sclk:
 	clk_disable_unprepare(data->sclk);
 err_clk:
+	if (data->soc == SOC_ARCH_EXYNOS8890)
+		clk_disable(data->clk);
+err_unprepare_clk:
 	clk_unprepare(data->clk);
 err_clk_sec:
 	if (!IS_ERR(data->clk_sec))
@@ -1127,6 +1388,8 @@ static void exynos_tmu_remove(struct platform_device *pdev)
 	exynos_tmu_control(pdev, false);
 
 	clk_disable_unprepare(data->sclk);
+	if (data->soc == SOC_ARCH_EXYNOS8890)
+		clk_disable(data->clk);
 	clk_unprepare(data->clk);
 	if (!IS_ERR(data->clk_sec))
 		clk_unprepare(data->clk_sec);
@@ -1143,8 +1406,12 @@ static int exynos_tmu_suspend(struct device *dev)
 static int exynos_tmu_resume(struct device *dev)
 {
 	struct platform_device *pdev = to_platform_device(dev);
+	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
 	exynos_tmu_initialize(pdev);
+	/* Suspend disarmed the hardware trip of the Exynos8890 */
+	if (data->soc == SOC_ARCH_EXYNOS8890)
+		exynos_thermal_zone_configure(pdev);
 	exynos_tmu_control(pdev, true);
 
 	return 0;

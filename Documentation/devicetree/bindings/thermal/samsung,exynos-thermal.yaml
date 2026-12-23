@@ -27,6 +27,7 @@ properties:
       - samsung,exynos5420-tmu-ext-triminfo
       - samsung,exynos5433-tmu
       - samsung,exynos7-tmu
+      - samsung,exynos8890-tmu
 
   clocks:
     minItems: 1
@@ -63,6 +64,25 @@ properties:
 
   '#thermal-sensor-cells':
     const: 0
+
+  samsung,check-valid:
+    type: boolean
+    description:
+      Exynos8890 only. The sensor probe sits in a block that can be powered
+      down (GPU, ISP); the temperature is only read while the status register
+      reports valid data.
+
+  samsung,no-hw-trip:
+    type: boolean
+    description:
+      Exynos8890 only. Do not program the critical trip of the zone into the
+      sensor as its hardware trip (ISP sensor); the kernel alone handles it.
+
+  samsung,syscon-phandle:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Exynos8890 only. The PMU, which has to be told to act on the hardware
+      trip of the sensors (ENABLE_HW_TRIP in PS_HOLD_CONTROL).
 
   vtmu-supply:
     description: The regulator node supplying voltage to TMU.
@@ -104,6 +124,7 @@ allOf:
             enum:
               - samsung,exynos5433-tmu
               - samsung,exynos7-tmu
+              - samsung,exynos8890-tmu
     then:
       properties:
         clocks:

@@ -23,6 +23,48 @@ config EXYNOS_CHIPID
 	  Support for Samsung Exynos SoC ChipID and Adaptive Supply Voltage.
 	  This driver can also be built as module (exynos_chipid).
 
+config EXYNOS8890_BOOTFB_TRIGGER
+	bool "Exynos 8890 boot loader frame buffer refresh (bring-up aid)"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on !EXYNOS_DECON_8890
+	help
+	  Unmasks the DECON hardware trigger left by the boot loader so that
+	  simple-framebuffer contents reach a command-mode panel. Only for
+	  bring-up before a display driver exists.
+
+config EXYNOS8890_BTS
+	bool "Exynos 8890 bus QoS (BTS) defaults"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	help
+	  Programs the QoS blocks of the Exynos 8890 bus ports as the stock
+	  kernel does at boot and after system sleep: display and camera
+	  ports as real-time masters, the others below them, plus the SCI
+	  command token while the CAM0 power domain is on. Without it the
+	  camera sensor DMA competes at the reset priority. Changes no clock
+	  or voltage.
+
+config EXYNOS8890_ECT
+	bool "Exynos 8890 ECT and ASV fuse reader (read-only)"
+	depends on ARCH_EXYNOS && ARM64
+	depends on HAVE_ARM_SMCCC
+	help
+	  Parses the table of DVFS levels, PLL settings and voltages (ECT)
+	  that the boot loader of Exynos 8890 phones leaves in RAM, asks the
+	  secure monitor for the ASV groups fused into the chip, and prints
+	  the frequency/voltage table of each CPU cluster and of the INT,
+	  camera and display domains for this unit; the same in debugfs
+	  under exynos8890-ect/.  Writes nothing.
+
+config EXYNOS8890_CPUPM
+	bool "Exynos 8890 core power-down in idle (PMU side)"
+	depends on ARCH_EXYNOS && ARM64 && CPU_IDLE
+	help
+	  What the Exynos 8890 needs around the PSCI CPU_SUSPEND call of the
+	  device tree idle state that powers a core down: the PMU local
+	  power configuration of the core, a TLB flush when the firmware
+	  refuses the entry, and Samsung's CPU power options once at boot.
+	  Parameters exynos8890_cpupm.enable/apollo/mngs switch it off.
+
 config EXYNOS_USI
 	tristate "Exynos USI (Universal Serial Interface) driver"
 	default ARCH_EXYNOS && ARM64

@@ -20,6 +20,7 @@
 #include <linux/mfd/samsung/s2mps13.h>
 #include <linux/mfd/samsung/s2mps14.h>
 #include <linux/mfd/samsung/s2mps15.h>
+#include <linux/mfd/samsung/s2mps16.h>
 #include <linux/mfd/samsung/s2mpu02.h>
 #include <linux/mfd/samsung/s2mpu05.h>
 
@@ -1202,6 +1203,145 @@ static const struct regulator_desc s2mpu05_regulators[] = {
 	regulator_desc_s2mpu05_buck45(5),
 };
 
+/*
+ * S2MPS16 (Exynos 8890). Tables from Samsung's Galaxy S7 kernel; the decoded
+ * boot-time register values of an SM-G935K agree with them.
+ */
+/*
+ * The boot loader leaves many rails in a mode that follows the SoC's PWREN
+ * or PWREN_MIF pin (they drop in suspend by themselves). Keep that mode for a
+ * rail that is already on; only a rail that is off gets "always on".
+ */
+static int s2mps16_enable(struct regulator_dev *rdev)
+{
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(rdev->regmap, rdev->desc->enable_reg, &val);
+	if (ret)
+		return ret;
+	if (val & rdev->desc->enable_mask)
+		return 0;
+
+	return regulator_enable_regmap(rdev);
+}
+
+static const struct regulator_ops s2mps16_reg_ops = {
+	.list_voltage		= regulator_list_voltage_linear,
+	.map_voltage		= regulator_map_voltage_linear,
+	.is_enabled		= regulator_is_enabled_regmap,
+	.enable			= s2mps16_enable,
+	.disable		= regulator_disable_regmap,
+	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
+	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
+	.set_voltage_time_sel	= regulator_set_voltage_time_sel,
+};
+
+#define regulator_desc_s2mps16_ldo(num, min, step) {		\
+	.name		= "LDO"#num,				\
+	.id		= S2MPS16_LDO##num,			\
+	.ops		= &s2mps16_reg_ops,			\
+	.type		= REGULATOR_VOLTAGE,			\
+	.owner		= THIS_MODULE,				\
+	.min_uV		= min,					\
+	.uV_step	= step,					\
+	.ramp_delay	= RAMP_DELAY_12_MVUS,			\
+	.n_voltages	= S2MPS16_LDO_N_VOLTAGES,		\
+	.vsel_reg	= S2MPS16_REG_L##num##CTRL_,		\
+	.vsel_mask	= S2MPS16_LDO_VSEL_MASK,		\
+	.enable_reg	= S2MPS16_REG_L##num##CTRL_,		\
+	.enable_mask	= S2MPS16_ENABLE_MASK,			\
+	.enable_time	= 128,					\
+}
+
+#define regulator_desc_s2mps16_buck(_name, _id, min, step, ereg, vreg, t) { \
+	.name		= _name,				\
+	.id		= _id,					\
+	.ops		= &s2mps16_reg_ops,			\
+	.type		= REGULATOR_VOLTAGE,			\
+	.owner		= THIS_MODULE,				\
+	.min_uV		= min,					\
+	.uV_step	= step,					\
+	.ramp_delay	= RAMP_DELAY_12_MVUS,			\
+	.n_voltages	= S2MPS16_BUCK_N_VOLTAGES,		\
+	.vsel_reg	= S2MPS16_REG_##vreg,			\
+	.vsel_mask	= S2MPS16_BUCK_VSEL_MASK,		\
+	.enable_reg	= S2MPS16_REG_##ereg,			\
+	.enable_mask	= S2MPS16_ENABLE_MASK,			\
+	.enable_time	= t,					\
+}
+
+enum {
+	S2MPS16_REG_L1CTRL_ = 0x3a,
+	S2MPS16_REG_L2CTRL_ = 0x3b,
+	S2MPS16_REG_L3CTRL_ = 0x3c,
+	S2MPS16_REG_L4CTRL_ = 0x3d,
+	S2MPS16_REG_L5CTRL_ = 0x3e,
+	S2MPS16_REG_L6CTRL_ = 0x3f,
+	S2MPS16_REG_L7CTRL_ = 0x40,
+	S2MPS16_REG_L8CTRL_ = 0x41,
+	S2MPS16_REG_L9CTRL_ = 0x42,
+	S2MPS16_REG_L10CTRL_ = 0x43,
+	S2MPS16_REG_L11CTRL_ = 0x44,
+	S2MPS16_REG_L12CTRL_ = 0x45,
+	S2MPS16_REG_L13CTRL_ = 0x46,
+	S2MPS16_REG_L25CTRL_ = 0x55,
+	S2MPS16_REG_L26CTRL_ = 0x56,
+	S2MPS16_REG_L27CTRL_ = 0x57,
+	S2MPS16_REG_L28CTRL_ = 0x58,
+	S2MPS16_REG_L29CTRL_ = 0x59,
+	S2MPS16_REG_L30CTRL_ = 0x5a,
+	S2MPS16_REG_L31CTRL_ = 0x5b,
+	S2MPS16_REG_L32CTRL_ = 0x5c,
+	S2MPS16_REG_L33CTRL_ = 0x5d,
+	S2MPS16_REG_L34CTRL_ = 0x5e,
+	S2MPS16_REG_L35CTRL_ = 0x5f,
+	S2MPS16_REG_L36CTRL_ = 0x60,
+	S2MPS16_REG_L37CTRL_ = 0x61,
+	S2MPS16_REG_L38CTRL_ = 0x62,
+};
+
+static const struct regulator_desc s2mps16_regulators[] = {
+	regulator_desc_s2mps16_ldo(1, 500000, 12500),
+	regulator_desc_s2mps16_ldo(2, 1800000, 25000),
+	regulator_desc_s2mps16_ldo(3, 700000, 25000),
+	regulator_desc_s2mps16_ldo(4, 700000, 12500),
+	regulator_desc_s2mps16_ldo(5, 700000, 25000),
+	regulator_desc_s2mps16_ldo(6, 1800000, 25000),
+	regulator_desc_s2mps16_ldo(7, 300000, 25000),
+	regulator_desc_s2mps16_ldo(8, 300000, 25000),
+	regulator_desc_s2mps16_ldo(9, 300000, 25000),
+	regulator_desc_s2mps16_ldo(10, 300000, 25000),
+	regulator_desc_s2mps16_ldo(11, 300000, 25000),
+	regulator_desc_s2mps16_ldo(12, 700000, 12500),
+	regulator_desc_s2mps16_ldo(13, 700000, 12500),
+	regulator_desc_s2mps16_ldo(25, 700000, 12500),
+	regulator_desc_s2mps16_ldo(26, 700000, 12500),
+	regulator_desc_s2mps16_ldo(27, 700000, 12500),
+	regulator_desc_s2mps16_ldo(28, 1800000, 25000),
+	regulator_desc_s2mps16_ldo(29, 1800000, 25000),
+	regulator_desc_s2mps16_ldo(30, 700000, 25000),
+	regulator_desc_s2mps16_ldo(31, 700000, 12500),
+	regulator_desc_s2mps16_ldo(32, 700000, 25000),
+	regulator_desc_s2mps16_ldo(33, 1800000, 25000),
+	regulator_desc_s2mps16_ldo(34, 1800000, 25000),
+	regulator_desc_s2mps16_ldo(35, 1800000, 25000),
+	regulator_desc_s2mps16_ldo(36, 1800000, 25000),
+	regulator_desc_s2mps16_ldo(37, 700000, 25000),
+	regulator_desc_s2mps16_ldo(38, 700000, 12500),
+	regulator_desc_s2mps16_buck("BUCK1", S2MPS16_BUCK1, 300000, 6250, B1CTRL1, B1CTRL2, 95),
+	regulator_desc_s2mps16_buck("BUCK2", S2MPS16_BUCK2, 300000, 6250, B2CTRL1, B2CTRL2, 95),
+	regulator_desc_s2mps16_buck("BUCK3", S2MPS16_BUCK3, 300000, 6250, B3CTRL1, B3CTRL2, 95),
+	regulator_desc_s2mps16_buck("BUCK4", S2MPS16_BUCK4, 300000, 6250, B4CTRL1, B4CTRL2, 95),
+	regulator_desc_s2mps16_buck("BUCK5", S2MPS16_BUCK5, 300000, 6250, B5CTRL1, B5CTRL2, 95),
+	regulator_desc_s2mps16_buck("BUCK6", S2MPS16_BUCK6, 300000, 6250, B6CTRL1, B6CTRL3, 128),
+	regulator_desc_s2mps16_buck("BUCK7", S2MPS16_BUCK7, 300000, 6250, B7CTRL1, B7CTRL2, 95),
+	regulator_desc_s2mps16_buck("BUCK8", S2MPS16_BUCK8, 600000, 12500, B8CTRL1, B8CTRL2, 106),
+	regulator_desc_s2mps16_buck("BUCK9", S2MPS16_BUCK9, 600000, 12500, B9CTRL1, B9CTRL2, 150),
+	regulator_desc_s2mps16_buck("BUCK11", S2MPS16_BUCK11, 300000, 6250, B11CTRL1, B11CTRL2, 95),
+	regulator_desc_s2mps16_buck("BB", S2MPS16_BB1, 2600000, 12500, BB1CTRL1, BB1CTRL2, 217),
+};
+
 static int s2mps11_pmic_probe(struct platform_device *pdev)
 {
 	struct sec_pmic_dev *iodev = dev_get_drvdata(pdev->dev.parent);
@@ -1237,6 +1377,11 @@ static int s2mps11_pmic_probe(struct platform_device *pdev)
 		rdev_num = ARRAY_SIZE(s2mps15_regulators);
 		regulators = s2mps15_regulators;
 		BUILD_BUG_ON(S2MPS_REGULATOR_MAX < ARRAY_SIZE(s2mps15_regulators));
+		break;
+	case S2MPS16X:
+		rdev_num = ARRAY_SIZE(s2mps16_regulators);
+		regulators = s2mps16_regulators;
+		BUILD_BUG_ON(S2MPS_REGULATOR_MAX < ARRAY_SIZE(s2mps16_regulators));
 		break;
 	case S2MPU02:
 		rdev_num = ARRAY_SIZE(s2mpu02_regulators);
@@ -1316,6 +1461,7 @@ static const struct platform_device_id s2mps11_pmic_id[] = {
 	{ "s2mps13-regulator", S2MPS13X},
 	{ "s2mps14-regulator", S2MPS14X},
 	{ "s2mps15-regulator", S2MPS15X},
+	{ "s2mps16-regulator", S2MPS16X},
 	{ "s2mpu02-regulator", S2MPU02},
 	{ "s2mpu05-regulator", S2MPU05},
 	{ },

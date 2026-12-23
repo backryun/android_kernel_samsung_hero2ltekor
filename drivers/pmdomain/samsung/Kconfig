@@ -5,4 +5,15 @@ config EXYNOS_PM_DOMAINS
 	bool "Exynos PM domains" if COMPILE_TEST
 	depends on (ARCH_EXYNOS && PM_GENERIC_DOMAINS) || COMPILE_TEST
 
+config EXYNOS8890_CAM_PD_TEST
+	tristate "Exynos 8890 camera power domains: debugfs test hook"
+	depends on EXYNOS_PM_DOMAINS && DEBUG_FS
+	help
+	  Files under /sys/kernel/debug/exynos8890-cam-pd that show the state
+	  of the four camera power domains of the Exynos 8890 (CAM1, CAM0,
+	  ISP1, ISP0) and let root hold each of them on. For bringing the
+	  domains up before a camera driver uses them. Needs the device tree
+	  node "hero2,exynos8890-cam-pd-test". Say N unless you are doing
+	  that.
+
 endif

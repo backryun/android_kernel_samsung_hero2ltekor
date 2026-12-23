@@ -275,6 +275,22 @@ int __init exynos_arm64_register_cmu_pm(struct platform_device *pdev,
 	return 0;
 }
 
+/**
+ * exynos_arm64_cmu_ctx - The clock provider of a CMU registered with PM support
+ * @dev:	Device object of the CMU
+ *
+ * For SoC code that has to touch a gate register of the CMU outside the
+ * clock framework, under the lock the framework uses for it.
+ *
+ * Return: the provider, or NULL if the CMU is not registered.
+ */
+struct samsung_clk_provider *exynos_arm64_cmu_ctx(struct device *dev)
+{
+	struct exynos_arm64_cmu_data *data = dev_get_drvdata(dev);
+
+	return data ? data->ctx : NULL;
+}
+
 int exynos_arm64_cmu_suspend(struct device *dev)
 {
 	struct exynos_arm64_cmu_data *data = dev_get_drvdata(dev);

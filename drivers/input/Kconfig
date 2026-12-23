@@ -64,6 +64,18 @@ config INPUT_SPARSEKMAP
 	  To compile this driver as a module, choose M here: the
 	  module will be called sparse-keymap.
 
+config INPUT_SEC_CLASS
+	tristate "Samsung /sys/class/sec helpers"
+	help
+	  The "sec" device class in which Samsung's Android user space
+	  looks for touchscreen, touch key and hall sensor attributes, and
+	  the "enabled" attribute it expects on their input devices.
+
+	  The drivers that need it select it.
+
+	  To compile this as a module, choose M here: the module will be
+	  called sec_class.
+
 config INPUT_MATRIXKMAP
 	tristate "Matrix keymap support library"
 	help

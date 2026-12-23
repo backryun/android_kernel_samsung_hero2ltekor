@@ -1076,6 +1076,10 @@ static int cs_dsp_create_control(struct cs_dsp *dsp,
 	struct cs_dsp_coeff_ctl *ctl;
 	int ret;
 
+	/* Only WMFW v2 and later use the subname to identify a control. */
+	if (dsp->wmfw_ver < 2)
+		subname = NULL;
+
 	list_for_each_entry(ctl, &dsp->ctl_list, list) {
 		if (ctl->fw_name == dsp->fw_name &&
 		    ctl->alg_region.alg == alg_region->alg &&
@@ -1096,7 +1100,7 @@ static int cs_dsp_create_control(struct cs_dsp *dsp,
 
 	ctl->fw_name = dsp->fw_name;
 	ctl->alg_region = *alg_region;
-	if (subname && dsp->wmfw_ver >= 2) {
+	if (subname) {
 		ctl->subname_len = subname_len;
 		ctl->subname = kasprintf(GFP_KERNEL, "%.*s", subname_len, subname);
 		if (!ctl->subname) {

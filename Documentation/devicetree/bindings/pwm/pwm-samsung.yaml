@@ -50,13 +50,18 @@ properties:
       - "timers" - PWM base clock used to generate PWM signals,
       and any subset of following optional clock names:
       - "pwm-tclk0" - first external PWM clock source,
-      - "pwm-tclk1" - second external PWM clock source.
+      - "pwm-tclk1" - second external PWM clock source,
+      - "pclk" - bus clock, where the timers do not count from it
+        (Exynos8890; "timers" is then the separate timer clock).
       Note that not all IP variants allow using all external clock sources.
       Refer to SoC documentation to learn which clock source configurations
       are available.
     oneOf:
       - items:
           - const: timers
+      - items:
+          - const: timers
+          - const: pclk
       - items:
           - const: timers
           - const: pwm-tclk0

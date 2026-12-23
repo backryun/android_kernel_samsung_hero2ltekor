@@ -24,6 +24,7 @@ obj-$(CONFIG_DVB_CORE) += dvb-core/
 obj-y += rc/
 
 obj-$(CONFIG_CEC_CORE) += cec/
+obj-$(CONFIG_MEDIA_M2M1SHOT) += m2m1shot.o m2m1shot-helper.o
 
 #
 # Finally, merge the drivers that require the core

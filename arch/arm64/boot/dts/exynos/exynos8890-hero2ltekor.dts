@@ -1,0 +1,3144 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Samsung Galaxy S7 edge, Korea (hero2ltekor / SM-G935K) device tree source
+ *
+ * Based on exynos8890-herolte.dts by Ivaylo Ivanov.
+ */
+
+/dts-v1/;
+#include "exynos8890.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/sound/madera.h>
+
+/ {
+	model = "Samsung Galaxy S7 edge (SM-G935K)";
+	compatible = "samsung,hero2ltekor", "samsung,exynos8890";
+	chassis-type = "handset";
+
+	/*
+	 * I2C bus numbers as on the earlier 5.10 port, whose sysfs paths the
+	 * installed Android has in its scripts and SELinux labels: 1 = main
+	 * PMIC, 3 = MAX77854, 4 = NFC, 5 = S2MPB02.  0 (touch key), 2 (speaker
+	 * amplifier), 6 (touch), 7 and 8 (camera) are for buses that
+	 * are not described yet.  The MAX77838 bus had no fixed place: 9.
+	 */
+	aliases {
+		/*
+		 * Bus numbers of the 5.10 port, which the installed ROM
+		 * knows: 0 touch keys, 1 PMIC, 3 MAX77854, 5 S2MPB02,
+		 * 6 touchscreen. 9 (MAX77838) is ours.
+		 */
+		i2c0 = &i2c_touchkey;
+		i2c1 = &hsi2c_15;
+		i2c2 = &hsi2c_0;
+		i2c3 = &hsi2c_1;
+		i2c4 = &hsi2c_5;
+		i2c5 = &hsi2c_9;
+		i2c6 = &hsi2c_7;
+		i2c7 = &hsi2c_11;
+		i2c8 = &i2c_companion;
+		i2c9 = &hsi2c_10;
+		mmc0 = &mmc;
+		/* /dev/video50 + n, as libexynosscaler opens them */
+		scaler0 = &scaler_0;
+		scaler1 = &scaler_1;
+		/*
+		 * The debug UART was the only one and so ttySAC0; keep it
+		 * there now that the Bluetooth UART, which comes first in
+		 * the SoC, is enabled too.
+		 */
+		serial0 = &serial_4;
+		serial1 = &serial_1;
+		/*
+		 * The codec bus was the only one and so spi0.  The sensor
+		 * hub bus is spi1, the number of the SoC port.
+		 */
+		spi0 = &spi_0;
+		spi1 = &spi_1;
+		/* The two SPI ports of the camera, numbered as on stock */
+		spi8 = &spi_8;
+		spi9 = &spi_9;
+	};
+
+	/*
+	 * /sys/devices/platform/battery with the supplies "ac", "usb" and
+	 * "hero-battery": cable state read from the MUIC and the charger.
+	 * With the battery temperature and voltage of the gauge it stops or
+	 * slows down charging (temperature, swelling, time) through the
+	 * charger driver.
+	 */
+	/*
+	 * Test only: debugfs files that hold the camera power domains on
+	 * (drivers/pmdomain/samsung/exynos8890-cam-pd-test.c). To be removed
+	 * when the camera works.
+	 */
+	cam-pd-test {
+		compatible = "hero2,exynos8890-cam-pd-test";
+		power-domains = <&pd_cam1>, <&pd_cam0>, <&pd_isp1>, <&pd_isp0>;
+		power-domain-names = "cam1", "cam0", "isp1", "isp0";
+	};
+
+	battery {
+		compatible = "hero2,battery";
+		hero2,muic = <&max77854_muic>;
+		hero2,charger = <&max77854_charger>;
+		hero2,gauge = <&max77854_fuelgauge>;
+		/* CHGIN_I of the charger; CHGTYP and VBVOLT of the MUIC */
+		interrupts-extended = <&max77854_charger 6>,
+				      <&max77854_muic 8>,
+				      <&max77854_muic 12>;
+		interrupt-names = "chgin", "chgtyp", "vbvolt";
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * The panel is left running by the bootloader. Its supplies
+		 * (MAX77838) have no consumer yet; see the PMIC node for how
+		 * they are kept on.
+		 */
+		framebuffer@e2a00000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xe2a00000 (1440 * 2560 * 4)>;
+
+			width = <1440>;
+			height = <2560>;
+			stride = <(1440 * 4)>;
+			format = "a8b8g8r8";
+		};
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&key_power &key_voldown &key_volup &key_home>;
+		pinctrl-names = "default";
+
+		power-key {
+			label = "Power";
+			gpios = <&gpa2 4 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+			linux,code = <KEY_POWER>;
+		};
+
+		voldown-key {
+			label = "Volume Down";
+			gpios = <&gpa0 4 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+		};
+
+		volup-key {
+			label = "Volume Up";
+			gpios = <&gpa0 3 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+		};
+
+		home-key {
+			label = "Home";
+			gpios = <&gpa0 5 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+			linux,code = <KEY_HOMEPAGE>;
+		};
+	};
+
+	/*
+	 * Flip cover sensors.  Samsung's switch codes (SW_FLIP 0x15,
+	 * SW_CERTIFYHALL 0x1b) are the driver's defaults; "linux,code"
+	 * selects another, e.g. SW_LID.
+	 */
+	hall {
+		compatible = "samsung,sec-hall";
+		gpios = <&gpa0 1 GPIO_ACTIVE_HIGH>;
+		sub-det-gpios = <&gpa3 0 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&hall_irq>;
+		pinctrl-1 = <&hall_irq_pulldown>;
+		pinctrl-names = "default", "pulldown";
+		wakeup-source;
+	};
+
+	certify_hall {
+		compatible = "samsung,sec-certify-hall";
+		gpios = <&gpa0 2 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&certify_hall_irq>;
+		pinctrl-names = "default";
+		wakeup-source;
+	};
+
+	/*
+	 * Touch keys: a bit-banged bus on the pins of HSI2C3, as in the
+	 * stock device tree.  A top-level node on purpose: user space knows
+	 * /sys/devices/platform/i2c-touchkey/i2c-0/0-0020.
+	 */
+	i2c_touchkey: i2c-touchkey {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpe5 2 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpe5 3 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+		pinctrl-0 = <&touchkey_i2c>;
+		pinctrl-names = "default";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		touchkey@20 {
+			compatible = "abov,mc96ft16xx";
+			reg = <0x20>;
+			interrupts-extended = <&gpa0 0 IRQ_TYPE_EDGE_FALLING>;
+			sub-det-gpios = <&gpa3 0 GPIO_ACTIVE_HIGH>;
+			vdd-supply = <&s2mpb02_ldo16>;
+			pinctrl-0 = <&touchkey_irq>;
+			pinctrl-names = "default";
+			status = "okay";
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x7e400000>,
+		      <0x8 0x80000000 0x80000000>;
+	};
+
+	/*
+	 * As in the stock device tree, where Samsung's kernel
+	 * (early_init_dt_scan_ect()) and possibly the boot loader look for
+	 * it.  The reader accepts it only inside ect@a0000000 below.
+	 */
+	ect {
+		parameter_address = <0xa0000000>;
+		parameter_size = <0x19000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * The boot loader puts the ECT here (DVFS levels, PLL
+		 * settings, ASV voltage tables; signature "PARA") before it
+		 * starts the kernel.  Kept out of the page allocator, mapped
+		 * (no "no-map"): drivers/soc/samsung/exynos8890-ect.c reads
+		 * it.  Address and size as in the stock device tree's /ect.
+		 */
+		ect_mem: ect@a0000000 {
+			compatible = "samsung,exynos8890-ect";
+			reg = <0x0 0xa0000000 0x19000>;
+		};
+
+		ramoops@92000000 {
+			compatible = "ramoops";
+			reg = <0x0 0x92000000 0x100000>;
+			console-size = <0x80000>;
+			pmsg-size = <0x40000>;
+			record-size = <0x20000>;
+		};
+
+		cont_splash_mem: framebuffer@e2a00000 {
+			reg = <0x0 0xe2a00000 (1440 * 2560 * 4)>;
+			no-map;
+			/*
+			 * DECON is reading this memory when its sysmmus are
+			 * switched on: same address behind them (a 1:1
+			 * mapping the IOMMU core makes before anything else).
+			 * Cells as for a child of /soc.
+			 */
+			iommu-addresses = <&decon_f 0xe2a00000 (1440 * 2560 * 4)>;
+		};
+
+		/*
+		 * Contiguous ION heaps: the reusable (CMA) regions of the
+		 * stock device tree at their stock addresses.  Not taken
+		 * over: gpu_buffer (0xcd800000, 48 MiB, protected GPU
+		 * buffers only) and the fixed carve-outs gpu_crc
+		 * (0xcd000000, 8 MiB), camera (0xd0800000, 228 MiB) and
+		 * secure_camera (0xfc000000, 28 MiB).
+		 */
+		ion_crypto: ion-crypto@c0000000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0x0 0xc0000000 0x800000>;
+		};
+
+		ion_vfw: ion-vfw@c0800000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0x0 0xc0800000 0x400000>;
+		};
+
+		ion_vnfw: ion-vnfw@c0c00000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0x0 0xc0c00000 0x400000>;
+		};
+
+		ion_vstream: ion-vstream@c1000000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0x0 0xc1000000 0x1400000>;
+		};
+
+		ion_vframe: ion-vframe@c2400000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0x0 0xc2400000 0x6400000>;
+		};
+
+		ion_vscaler: ion-vscaler@c8800000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0x0 0xc8800000 0x4800000>;
+		};
+	};
+
+	/*
+	 * Heap ids as in the stock device tree, names as libion_exynos
+	 * looks them up.  The system heap (id 0, "ion_system_heap") needs no
+	 * node.  See drivers/staging/android/ion/ion_exynos.c.
+	 */
+	ion {
+		compatible = "hero2,exynos8890-ion";
+
+		crypto {
+			memory-region = <&ion_crypto>;
+			ion-heap-id = <1>;
+			ion-heap-name = "crypto_heap";
+		};
+
+		vfw {
+			memory-region = <&ion_vfw>;
+			ion-heap-id = <2>;
+			ion-heap-name = "vfw_heap";
+		};
+
+		vstream {
+			memory-region = <&ion_vstream>;
+			ion-heap-id = <3>;
+			ion-heap-name = "vstream_heap";
+		};
+
+		vframe {
+			memory-region = <&ion_vframe>;
+			ion-heap-id = <5>;
+			ion-heap-name = "vframe_heap";
+		};
+
+		vscaler {
+			memory-region = <&ion_vscaler>;
+			ion-heap-id = <6>;
+			ion-heap-name = "vscaler_heap";
+		};
+
+		vnfw {
+			memory-region = <&ion_vnfw>;
+			ion-heap-id = <7>;
+			ion-heap-name = "vnfw_heap";
+		};
+	};
+
+	/*
+	 * Bring-up aid: see drivers/soc/samsung/exynos8890-bootfb-trigger.c.
+	 * Together with the simple-framebuffer above this is the fallback
+	 * for kernels without CONFIG_EXYNOS_DECON_8890; with that driver
+	 * (&decon_f below) neither of the two is built.
+	 */
+	bootfb-trigger@13960000 {
+		compatible = "hero2,exynos8890-bootfb-trigger";
+		reg = <0x0 0x13960000 0x100>;
+	};
+
+	/*
+	 * Panel timings for the DSIM driver, from the stock device tree
+	 * (lcd_info1/lcd_info2 of its dsim node).  mode 2 = MIPI command
+	 * mode; porches are <back front sync>; "timing,pms" are the D-PHY
+	 * PLL dividers for 897 Mbit/s per lane.
+	 */
+	s6e3ha3_wqhd: s6e3ha3_wqhd {
+		mode = <2>;
+		resolution = <1440 2560>;
+		size = <63 113>;
+		timing,refresh = <60>;
+		timing,h-porch = <2 2 2>;
+		timing,v-porch = <15 3 1>;
+		timing,dsi-hs-clk = <897>;
+		timing,pms = <1 69 1>;
+		timing,dsi-escape-clk = <20>;
+		mic_en = <1>;
+		mic_ratio = <0>;	/* MIC_COMP_RATIO_1_2 */
+		mic_ver = <2>;		/* MIC_VER_2_0 */
+		type_of_ddi = <0>;
+		dsc_en = <0>;
+		dsc_cnt = <0>;
+		dsc_slice_num = <0>;
+	};
+
+	/* The S7 edge panel: dual DSC encoders, 4 slices */
+	s6e3hf4_wqhd: s6e3hf4_wqhd {
+		mode = <2>;
+		resolution = <1440 2560>;
+		size = <68 122>;
+		timing,refresh = <60>;
+		timing,h-porch = <2 2 2>;
+		timing,v-porch = <15 3 1>;
+		timing,dsi-hs-clk = <897>;
+		timing,pms = <1 69 1>;
+		timing,dsi-escape-clk = <20>;
+		mic_en = <0>;
+		mic_ratio = <2>;	/* MIC_COMP_BYPASS */
+		mic_ver = <2>;
+		type_of_ddi = <0>;
+		dsc_en = <1>;
+		dsc_cnt = <2>;
+		dsc_slice_num = <4>;
+	};
+
+	/*
+	 * Sound card: headphone output, earpiece, microphones and the
+	 * loudspeaker, which has its own amplifier on AIF4 of the codec.
+	 */
+	sound {
+		compatible = "hero2,cs47l91-audio";
+		model = "hero-cs47l91";
+		i2s-controller = <&i2s0>;
+		audio-codec = <&cs47l91>;
+		audio-amplifier = <&speaker_amp>;
+	};
+
+	/*
+	 * MCLK2 of the audio codec: 32.768 kHz from the main PMIC.  Samsung's
+	 * kernel never switches the PMIC's 32 kHz outputs and its device tree
+	 * does not say which of them (AP or BT; both are on from the boot
+	 * loader, CP is off) feeds the codec.  Described as a fixed clock so
+	 * that the codec driver has its 32 kHz reference and nothing can
+	 * switch an output the SoC or the Bluetooth chip runs from.
+	 */
+	codec_mclk2: clock-codec-mclk2 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <32768>;
+		clock-output-names = "codec_mclk2";
+	};
+
+	/*
+	 * WLAN_EN (WL_REG_ON) of the BCM4359: no rail of its own, the pin
+	 * lets the chip start its internal regulators. The stock kernel
+	 * waits 200 ms after raising it before it brings the link up.
+	 */
+	wlan_en: regulator-wlan-en {
+		compatible = "regulator-fixed";
+
+		enable-active-high;
+		gpio = <&gpj1 3 GPIO_ACTIVE_HIGH>;
+		startup-delay-us = <200000>;
+
+		pinctrl-0 = <&wlan_en_pin>;
+		pinctrl-names = "default";
+
+		regulator-name = "wlan_en";
+	};
+};
+
+/*
+ * Inputs according to the stock device tree (consumers are not described
+ * yet):
+ *   0  AP thermistor            (sec-ap-thermistor, "adc-ap-temp")
+ *   1  battery thermistor       (battery, "adc-temp")
+ *   2  PA thermistor            (sec-pa-thermistor, "adc-pa-temp")
+ *   3  charger thermistor, also listed as the wireless charger thermistor
+ *                               (battery, "adc-chg-temp", "adc-wpc-temp")
+ *   4  wireless coil thermistor (battery, "adc-coil-temp")
+ *   6  battery voltage divider  (battery, "adc-in-bat")
+ * 5 and 7 have no user there.  There is no vdd-supply: the stock device tree
+ * names none, so in_voltage_scale has no reference to report.
+ */
+&adc {
+	status = "okay";
+};
+
+/*
+ * Mali-T880 MP12 for ARM's r28p0 kernel driver (drivers/gpu/arm/midgard,
+ * platform "exynos8890"). Register window and interrupts are those of the
+ * stock device tree (mali@14AC0000: JOB 225, MMU 226, GPU 224).
+ *
+ * Deliberately absent:
+ *  - mali-supply: vdd_g3d (BUCK6) stays at the boot loader's voltage, the
+ *    driver has no way to reach the regulator;
+ *  - operating points: no DVFS;
+ *  - power-domains = <&pd_g3d>: the G3D domain is on when the kernel starts
+ *    and is therefore registered always-on. A consumer would be harmless in
+ *    that case, but if the domain were ever found off, attaching the
+ *    consumer would make genpd run the untested power-on sequence before
+ *    the driver probes. The driver checks the domain in the PMU instead
+ *    (read only).
+ *
+ * "pll_user" and "osc" are only used by the driver's optional switch to the
+ * 26 MHz oscillator (exynos8890_osc_clock), which is off by default.
+ */
+/*
+ * TFLASH_EN, "vmmc-gpio" of the SD host in the stock device tree.  Samsung's
+ * kernel sets the line to output low when the host probes and leaves it
+ * there (also in sleep: the stock sleep state of the pin is output low), so
+ * it is kept low here as well.  What it switches is not known.
+ */
+&gpa3 {
+	tflash-en-hog {
+		gpio-hog;
+		gpios = <7 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "tflash-en";
+	};
+};
+
+&gpu {
+	clocks = <&cmu_g3d CLK_GOUT_G3D_ACLK_G3D>,
+		 <&cmu_g3d CLK_MOUT_G3D_G3D_PLL_USER>,
+		 <&oscclk>;
+	clock-names = "core", "pll_user", "osc";
+	samsung,pmu-syscon = <&pmu_system_controller>;
+	status = "okay";
+};
+
+&hsi2c_15 {
+	status = "okay";
+
+	pmic@66 {
+		compatible = "samsung,s2mps16-pmic";
+		reg = <0x66>;
+		interrupt-parent = <&gpa3>;
+		interrupts = <6 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&pmic_irq>;
+		pinctrl-names = "default";
+
+		/*
+		 * As in the stock device tree (wtsr_en, wtsr_timer_val = 3,
+		 * smpl_en, smpl_timer_val = 0); the RTC driver switches both
+		 * off again at shutdown.
+		 */
+		/* Held back until the boot loader's value has been read once:
+		samsung,s2mps16-wtsr-timer = <3>;
+		samsung,s2mps16-smpl-timer = <0>;
+		*/
+
+		s2mps16_osc: clocks {
+			compatible = "samsung,s2mps16-clk";
+			#clock-cells = <1>;
+			clock-output-names = "s2mps16_ap", "s2mps16_cp",
+					     "s2mps16_bt";
+		};
+
+		/*
+		 * No voltage constraints yet: the driver only reports what the
+		 * boot loader set up. Rails that are on at boot are always-on
+		 * until their consumers are described. Voltage ranges (from the
+		 * stock device tree) only where a consumer needs them.
+		 */
+		regulators {
+			s2mps16_buck1: BUCK1 {
+				regulator-name = "vdd_mif";
+				regulator-always-on;
+			};
+
+			s2mps16_buck2: BUCK2 {
+				regulator-name = "vdd_mngs";
+				regulator-always-on;
+			};
+
+			s2mps16_buck3: BUCK3 {
+				regulator-name = "vdd_apollo";
+				regulator-always-on;
+			};
+
+			s2mps16_buck4: BUCK4 {
+				regulator-name = "vdd_int";
+				regulator-always-on;
+			};
+
+			s2mps16_buck5: BUCK5 {
+				regulator-name = "vdd_dispcam";
+				regulator-always-on;
+			};
+
+			s2mps16_buck6: BUCK6 {
+				regulator-name = "vdd_g3d";
+				regulator-always-on;
+			};
+
+			s2mps16_buck7: BUCK7 {
+				regulator-name = "vdd_mem";
+				regulator-always-on;
+			};
+
+			s2mps16_buck8: BUCK8 {
+				regulator-name = "vdd_lldo";
+				regulator-always-on;
+			};
+
+			s2mps16_buck9: BUCK9 {
+				regulator-name = "vdd_mldo";
+				regulator-always-on;
+			};
+
+			s2mps16_buck11: BUCK11 {
+				regulator-name = "vdd_extra";
+				regulator-always-on;
+			};
+
+			s2mps16_bb: BB {
+				regulator-name = "vdd_bb";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo1: LDO1 {
+				regulator-name = "vdd_ldo1";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo3: LDO3 {
+				regulator-name = "vdd_ldo3";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo4: LDO4 {
+				regulator-name = "vdd_ldo4";
+				regulator-always-on;
+				regulator-min-microvolt = <800000>;
+				regulator-max-microvolt = <1110000>;
+			};
+
+			s2mps16_ldo5: LDO5 {
+				regulator-name = "vdd_ldo5";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo6: LDO6 {
+				regulator-name = "vdd_ldo6";
+				regulator-always-on;
+				regulator-min-microvolt = <2250000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			s2mps16_ldo7: LDO7 {
+				regulator-name = "vdd_ldo7";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo8: LDO8 {
+				regulator-name = "vdd_ldo8";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo9: LDO9 {
+				regulator-name = "vdd_ldo9";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo10: LDO10 {
+				regulator-name = "vdd_ldo10";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo11: LDO11 {
+				regulator-name = "vdd_ldo11";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo12: LDO12 {
+				regulator-name = "vdd_ldo12";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo13: LDO13 {
+				regulator-name = "vdd_ldo13";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo27: LDO27 {
+				regulator-name = "vdd_ldo27";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo28: LDO28 {
+				regulator-name = "vdd_ldo28";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo30: LDO30 {
+				regulator-name = "vdd_codec_pmic_1p8";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo32: LDO32 {
+				regulator-name = "tsp_io";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo33: LDO33 {
+				regulator-name = "tsp_avdd";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo34: LDO34 {
+				regulator-name = "vdd_mot_3p3";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo37: LDO37 {
+				regulator-name = "vdd_nfc_1p8";
+				regulator-always-on;
+			};
+
+			s2mps16_ldo2: LDO2 {
+				regulator-name = "vqmmc";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			s2mps16_ldo25: LDO25 {
+				regulator-name = "vdd_ldo25";
+			};
+
+			s2mps16_ldo26: LDO26 {
+				regulator-name = "vdd_ldo26";
+			};
+
+			s2mps16_ldo29: LDO29 {
+				regulator-name = "vdd_ldo29";
+			};
+
+			s2mps16_ldo31: LDO31 {
+				regulator-name = "vdd_codec_1p2";
+			};
+
+			s2mps16_ldo35: LDO35 {
+				regulator-name = "mst_level_3p0";
+			};
+
+			s2mps16_ldo36: LDO36 {
+				regulator-name = "vdd_ese_1p8";
+			};
+
+			s2mps16_ldo38: LDO38 {
+				regulator-name = "vdd_ldo38";
+			};
+		};
+	};
+};
+
+&mmc {
+	bus-width = <4>;
+
+	card-detect-delay = <200>;
+	cd-gpios = <&gpa1 5 GPIO_ACTIVE_LOW>;
+
+	clock-frequency = <800000000>;
+
+	disable-wp;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&sd2_clk &sd2_cmd &sd2_bus1 &sd2_bus4 &sd2_cd
+		     &sd2_tflash_en>;
+
+	/*
+	 * UHS modes (1.8 V signalling on LDO2) are left for a later step.
+	 * The stock device tree allows SDR50 and SDR104.
+	 */
+	cap-sd-highspeed;
+
+	/*
+	 * Card supply: LDO18 of the S2MPB02, which the stock device tree
+	 * names "vmmc" and fixes at 2.8 V; Samsung's kernel finds it by that
+	 * name.  The stock "vmmc-gpio" (GPA3[7], TFLASH_EN) is no supply
+	 * switch for that kernel: it drives the line low once and never
+	 * touches it again, see the hog in gpa3.
+	 */
+	vmmc-supply = <&s2mpb02_ldo18>;
+	vqmmc-supply = <&s2mps16_ldo2>;
+
+	samsung,dw-mshc-ciu-div = <3>;
+	samsung,dw-mshc-sdr-timing = <0 2>;
+	samsung,dw-mshc-ddr-timing = <1 2>;
+
+	status = "okay";
+};
+
+/*
+ * Drive strength of the SD pins as in the stock device tree: register value
+ * 2 for clock and command, 1 for the data lines (the SoC file has it the
+ * other way round).  The values count up with the strength on this bank;
+ * the EXYNOS7 names are only used for their numbers, LV2 = 2 and LV3 = 1.
+ */
+&sd2_bus1 {
+	samsung,pin-drv = <EXYNOS7_PIN_DRV_LV3>;
+};
+
+&sd2_bus4 {
+	samsung,pin-drv = <EXYNOS7_PIN_DRV_LV3>;
+};
+
+&sd2_clk {
+	samsung,pin-drv = <EXYNOS7_PIN_DRV_LV2>;
+};
+
+&sd2_cmd {
+	samsung,pin-drv = <EXYNOS7_PIN_DRV_LV2>;
+};
+
+&oscclk {
+	clock-frequency = <26000000>;
+};
+
+/*
+ * Wi-Fi: BCM4359 (SEMCO module) behind the first PCIe controller. Pins as in
+ * the stock device tree. WLAN_HOST_WAKE (gpa0-7, rising edge as in the stock
+ * driver) wakes the system while the firmware stays associated during
+ * suspend; PCIE_WAKE (gpa3-3) is not used.
+ */
+&pcie {
+	pinctrl-0 = <&pcie0_clkreq &pcie0_perst>;
+	pinctrl-names = "default";
+
+	reset-gpios = <&gpj1 2 GPIO_ACTIVE_LOW>;
+	vpcie3v3-supply = <&wlan_en>;
+
+	status = "okay";
+
+	pcie@0,0 {
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		bus-range = <0x01 0xff>;
+
+		wifi@0,0 {
+			compatible = "brcm,bcm4359-fmac", "brcm,bcm4329-fmac";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			/* regulatory domain KR: firmware country KR, revision 0 */
+			brcm,ccode-map = "KR-KR-0";
+			/* not "interrupts": that would replace INTx */
+			host-wake-gpios = <&gpa0 7 GPIO_ACTIVE_HIGH>;
+			pinctrl-0 = <&wlan_hostwake>;
+			pinctrl-names = "default";
+		};
+	};
+};
+
+&pcie_phy {
+	status = "okay";
+};
+
+&pinctrl_alive {
+	/* as "max77854-irq" of the stock device tree */
+	max77854_irq: max77854-irq-pins {
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa1-6";
+	};
+
+	wlan_hostwake: wlan-hostwake-pins {
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpa0-7";
+	};
+
+	bt_hostwake: bt-hostwake-pins {
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_INPUT>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa2-3";
+	};
+
+	/*
+	 * Sensor hub: one edge per batch of samples (time stamping), and
+	 * "the hub has data" (level, high).  Pull-downs as in the stock
+	 * tree: both lines float while the hub is in reset or in standby.
+	 */
+	ssp_batch_wake_irq: ssp-batch-wake-irq-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpa3-1";
+	};
+
+	ssp_host_req: ssp-host-req-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpa3-4";
+	};
+
+	codec_irq: codec-irq-pins {
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa2-6";
+	};
+
+	/*
+	 * A line from the speaker amplifier (stock: "max98506-ctl"), most
+	 * likely its interrupt output.  Samsung's driver never reads it;
+	 * the stock tree only makes it an input without a pull, also in
+	 * sleep.  The same here.
+	 */
+	amp_ctrl: amp-ctrl-pins {
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_INPUT>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa2-2";
+	};
+
+	pmic_irq: pmic-irq-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pins = "gpa3-6";
+	};
+
+	certify_hall_irq: certify-hall-irq-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa0-2";
+	};
+
+	hall_irq: hall-irq-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa0-1";
+	};
+
+	hall_irq_pulldown: hall-irq-pulldown-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpa0-1";
+	};
+
+	key_home: key-home-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa0-5";
+	};
+
+	key_power: key-power-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa2-4";
+	};
+
+	key_voldown: key-voldown-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa0-4";
+	};
+
+	key_volup: key-volup-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa0-3";
+	};
+
+	touchkey_irq: touchkey-irq-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa0-0";
+	};
+
+	tsp_irq: tsp-irq-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa1-0";
+	};
+
+	sd2_cd: sd2-cd-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa1-5";
+	};
+
+	sd2_tflash_en: sd2-tflash-en-pins {
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa3-7";
+	};
+};
+
+&pinctrl_fsys0 {
+	/*
+	 * NFC_EN, high = chip off.  Direction and level come from the
+	 * driver's GPIO request (off), not from here, so that the pin never
+	 * passes through a level nobody chose.  Suspend state as in the
+	 * stock device tree.
+	 */
+	nfc_en: nfc-en-pins {
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpi2-7";
+	};
+
+	bt_btwake: bt-btwake-pins {
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpi2-3";
+	};
+};
+
+&pinctrl_peric0 {
+	/*
+	 * GPS_PWR_EN, nSTANDBY of the BCM4773.  No pin function here: the
+	 * driver's GPIO request makes it an output at 0, and applying this
+	 * state can then never change the level.
+	 */
+	ssp_gps_pwr_en: ssp-gps-pwr-en-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpb1-1";
+	};
+};
+
+&pinctrl_peric1 {
+	bt_en: bt-en-pins {
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpj1-7";
+	};
+
+	/*
+	 * /RESET of the audio codec.  The stock device tree also makes the
+	 * pin an output at 0 here; that is left to the codec driver's GPIO
+	 * request, so that applying this state a second time can never pull
+	 * a running codec into reset.
+	 */
+	codec_reset: codec-reset-pins {
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpe6-5";
+	};
+
+	/* NFC_FIRM: firmware download mode and wake-up; see nfc_en */
+	nfc_firm: nfc-firm-pins {
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_OUT0>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpe7-0";
+	};
+
+	pcie0_perst: pcie0-perst-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pins = "gpj1-2";
+	};
+
+	/*
+	 * SPI1 as in the stock tree: clock and MOSI pulled up, MISO pulled
+	 * down, strongest drive.  The chip select (gpe2-5, pulled up) is
+	 * driven as a GPIO, as Samsung's SPI driver does through "cs-gpio".
+	 */
+	ssp_spi_bus: ssp-spi-bus-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pins = "gpe2-7", "gpe2-4";
+	};
+
+	ssp_spi_cs: ssp-spi-cs-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pins = "gpe2-5";
+	};
+
+	ssp_spi_miso: ssp-spi-miso-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpe2-6";
+	};
+
+	/* Wake request to the hub; output at 0 from the driver's request */
+	ssp_mcu_req: ssp-mcu-req-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpe6-4";
+	};
+
+	/* "The hub is awake" */
+	ssp_mcu_resp: ssp-mcu-resp-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pins = "gpg0-2";
+	};
+
+	touchkey_i2c: touchkey-i2c-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpe5-3", "gpe5-2";
+	};
+
+	wlan_en_pin: wlan-en-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pins = "gpj1-3";
+	};
+};
+
+/*
+ * CLKOUT is MCLK1 of the audio codec.  Select the 26 MHz oscillator for it,
+ * as Samsung's kernel does; the output itself is switched by its consumer.
+ */
+&pmu_system_controller {
+	assigned-clocks = <&pmu_system_controller 0>;
+	assigned-clock-parents = <&oscclk>;
+};
+
+/*
+ * Bluetooth side of the BCM4359, on UART1 with RTS/CTS (ttySAC1 in the stock
+ * system). Pins as in the stock device tree, all active high as its
+ * bluetooth driver uses them. The 32 kHz clock of the chip is the BT output
+ * of the PMIC, which the boot loader leaves on; it is not listed as "lpo" so
+ * that nothing switches it while the Wi-Fi side shares it.
+ */
+/* TOUT1 (GPD0[5]) clocks the motor driver of the MAX77854 */
+&pwm {
+	pinctrl-0 = <&pwm_tout1>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&serial_1 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "brcm,bcm4349-bt";
+		max-speed = <921600>;
+
+		shutdown-gpios = <&gpj1 7 GPIO_ACTIVE_HIGH>;
+		device-wakeup-gpios = <&gpi2 3 GPIO_ACTIVE_HIGH>;
+		host-wakeup-gpios = <&gpa2 3 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&bt_en &bt_btwake &bt_hostwake>;
+		pinctrl-names = "default";
+	};
+};
+
+&serial_4 {
+	/* multiplexed over muic */
+	status = "okay";
+};
+
+/*
+ * Audio codec: Cirrus Logic CS47L91 ("moon" in Samsung's kernel).  Bus, chip
+ * select, reset and interrupt pins, bus speed and supplies as in the stock
+ * device tree (spi@14d20000/cs47l91@0).  The bus has no DMA channels and
+ * runs in PIO mode.
+ *
+ * Supplies: LDO30 (VDD_1.8V_CODEC_PMIC) is on from the boot loader and
+ * always-on.  LDO31 (VDD_1.2V_CODEC, DCVDD) is off when the kernel starts;
+ * the codec driver switches it on at probe and off again whenever the codec
+ * is idle, as Samsung's driver does.  Its voltage (1.2 V from the boot
+ * loader, the stock value) is not written.  The stock tree names one CPVDD
+ * (LDO30); the driver's CPVDD2 is the 1.2 V charge pump input, taken to be
+ * on the same 1.2 V rail as DCVDD, which is on whenever the codec is in use
+ * anyway.
+ *
+ * From the stock tree's "wlf," properties, in the form the mainline driver
+ * reads: the four AIF1 pins and the two DMIC3 pins in their function with
+ * bus keepers (wlf,gpio-defaults does that for GPIO15 to GPIO40: all four
+ * interfaces, three DMIC pairs and the PDM output; only AIF1, the link to
+ * the SoC, and DMIC3, the second microphone, are taken over, the other pins
+ * stay inputs; AIF4, the link to the speaker amplifier, as well), the supply of
+ * the digital microphones (wlf,dmic-ref) and outputs 2 and 3 as mono
+ * (wlf,out-mono; output 3 is the earpiece).
+ *
+ * The microphone bias levels of the stock tree (wlf,micbias1/2) have no
+ * mainline property; the sound card driver sets them.
+ *
+ * Not described yet, so it stays at the chip's reset state: jack
+ * detection.  The speaker amplifier is a separate chip on AIF4, see
+ * hsi2c_0.
+ */
+&spi_0 {
+	cs-gpios = <&gpe2 1 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&spi0_bus &spi0_cs>;
+	pinctrl-names = "default";
+	num-cs = <1>;
+	status = "okay";
+
+	cs47l91: audio-codec@0 {
+		compatible = "cirrus,cs47l91";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+
+		interrupts-extended = <&gpa2 6 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		#sound-dai-cells = <1>;
+
+		/*
+		 * The driver drives the line itself, low = reset; "active
+		 * high" makes it start out low.
+		 */
+		reset-gpios = <&gpe6 5 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&codec_reset &codec_irq &codec_pins>;
+		pinctrl-names = "default";
+
+		cirrus,dmic-ref = <MADERA_DMIC_REF_MICBIAS2
+				   MADERA_DMIC_REF_MICBIAS1
+				   MADERA_DMIC_REF_MICBIAS2>;
+		cirrus,out-mono = <0 1 1>;
+
+		clocks = <&pmu_system_controller 0>, <&codec_mclk2>;
+		clock-names = "mclk1", "mclk2";
+
+		AVDD-supply = <&s2mps16_ldo30>;
+		DBVDD1-supply = <&s2mps16_ldo30>;
+		DBVDD2-supply = <&s2mps16_ldo30>;
+		DBVDD3-supply = <&s2mps16_ldo30>;
+		DBVDD4-supply = <&s2mps16_ldo30>;
+		CPVDD1-supply = <&s2mps16_ldo30>;
+		CPVDD2-supply = <&s2mps16_ldo31>;
+		DCVDD-supply = <&s2mps16_ldo31>;
+
+		controller-data {
+			samsung,spi-feedback-delay = <0>;
+		};
+
+		/*
+		 * Microphone supply of the codec (its charge pump and LDO2,
+		 * from the 1.8 V rail): 2.8 V as in the stock device tree.
+		 */
+		micvdd {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+
+		codec_pins: pin-settings {
+			aif1-pins {
+				groups = "aif1";
+				function = "aif1";
+				bias-bus-hold;
+			};
+
+			/* the link to the speaker amplifier */
+			aif4-pins {
+				groups = "aif4";
+				function = "aif4";
+				bias-bus-hold;
+			};
+
+			/* clock and data of the second microphone */
+			dmic3-pins {
+				groups = "dmic3";
+				function = "dmic3";
+				bias-bus-hold;
+			};
+		};
+	};
+};
+
+/*
+ * Audio block of the SoC: I2S0 on AIF1 of the codec, which provides the bit
+ * and frame clocks.  Pins as in the stock device tree (i2s0-bus: function 2,
+ * pull-down, drive strength value 2).
+ */
+&lpass {
+	status = "okay";
+};
+
+&sysmmu_aud {
+	status = "okay";
+};
+
+&i2s0 {
+	status = "okay";
+};
+
+&i2s0_bus {
+	samsung,pin-drv = <EXYNOS7_PIN_DRV_LV2>;
+};
+
+/*
+ * Sensor hub: the MCU inside the Broadcom BCM4773 GNSS chip (it reports
+ * itself as a BCM4774), with the accelerometer/gyroscope (K6DS3TR),
+ * magnetometer (YAS537), light/proximity (TMD4903 or TMD4904) and barometer
+ * (LPS25H) behind it.  Bus, pins, bus speed and the sensor values are those
+ * of the stock device tree (spi@14d30000/BCM4773@0 and the "gps" node); the
+ * GPIO properties have the names today's GPIO binding wants, the sensor
+ * values keep Samsung's property names.
+ *
+ * The node has no supplies in the stock tree and none here: the chip is
+ * powered whenever the phone is.  GPS_PWR_EN (nSTANDBY, gpb1-1) is driven
+ * low by the driver and raised only by the location hub daemon through
+ * /sys/class/sec/gps/GPS_PWR_EN/value.
+ *
+ * The kernel does not talk to the chip by itself.  The daemon downloads the
+ * chip's patch (firmware file brcm/bcm4773-ssp-patch.bin, offered to it as
+ * /dev/bbd_patch) through /dev/ttyBCM and runs the link; the sensor protocol
+ * is carried on top.
+ *
+ * The bus has no DMA channels and runs in PIO mode (the stock tree uses
+ * DMA).
+ */
+&spi_1 {
+	cs-gpios = <&gpe2 5 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&ssp_spi_bus &ssp_spi_miso &ssp_spi_cs>;
+	pinctrl-names = "default";
+	num-cs = <1>;
+	status = "okay";
+
+	sensorhub@0 {
+		compatible = "samsung,bcm4773-ssp";
+		reg = <0>;
+		spi-max-frequency = <26000000>;
+		spi-cpol;
+		spi-cpha;
+
+		pinctrl-0 = <&ssp_host_req &ssp_mcu_req &ssp_mcu_resp
+			     &ssp_batch_wake_irq &ssp_gps_pwr_en>;
+		pinctrl-names = "default";
+
+		host-req-gpios = <&gpa3 4 GPIO_ACTIVE_HIGH>;
+		mcu-req-gpios = <&gpe6 4 GPIO_ACTIVE_HIGH>;
+		mcu-resp-gpios = <&gpg0 2 GPIO_ACTIVE_HIGH>;
+		batch-wake-gpios = <&gpa3 1 GPIO_ACTIVE_HIGH>;
+		nstandby-gpios = <&gpb1 1 GPIO_ACTIVE_HIGH>;
+
+		ssp-acc-position = <7>;
+		ssp-mag-position = <4>;
+		ssp,prox-hi_thresh = <2000>;
+		ssp,prox-low_thresh = <1400>;
+		ssp-ap-rev = <1>;
+		ssp-mag-array = <10000 0 0 0 10000 0 0 0 10000>;
+		ssp-glass-type = <1>;
+
+		controller-data {
+			samsung,spi-feedback-delay = <0>;
+		};
+	};
+};
+
+&tmu_apollo {
+	status = "okay";
+};
+
+&tmu_gpu {
+	status = "okay";
+};
+
+&tmu_isp {
+	status = "okay";
+};
+
+&tmu_mngs {
+	status = "okay";
+};
+
+/*
+ * Internal storage.  The stock device tree powers the device from three fixed
+ * regulators (ufs-vcc, ufs-vccq, ufs-vccq2) behind one enable line, GPG0[0],
+ * which the boot loader leaves high.  They are not described yet, so that
+ * nothing switches that line.
+ */
+&ufs {
+	status = "okay";
+};
+
+&ufs_phy {
+	status = "okay";
+};
+
+&usbdrd30 {
+	vdd10-supply = <&s2mps16_ldo4>;
+	vdd33-supply = <&s2mps16_ldo6>;
+	status = "okay";
+};
+
+&usbdrd30_dwc3 {
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	maximum-speed = "high-speed";
+	status = "okay";
+
+	port {
+		usb_drd_ep: endpoint {
+			remote-endpoint = <&muic_usb_ep>;
+		};
+	};
+};
+
+&usbdrd30_phy {
+	status = "okay";
+};
+
+&watchdog {
+	status = "okay";
+};
+
+/*
+ * Speaker amplifier: Maxim MAX98506 on AIF4 of the audio codec, which
+ * provides the clocks of that link.  Bus, address and pins are those of
+ * the stock device tree (hsi2c@13640000/max98506@31; bus pins gpd1-0 and
+ * gpd1-1 without pulls, as the SoC file has them).
+ *
+ * The stock node names no supply and no enable or reset line, and
+ * Samsung's driver switches none: the chip is powered whenever the phone
+ * is.  Nothing is switched here either.
+ *
+ * Sense words as in the stock tree (maxim,vmon_slot = 0, which Samsung's
+ * driver turns into voltage in bytes 2-3 and current in bytes 0-1 of the
+ * frame).  Its other properties are calibration data of Samsung's
+ * speaker protection code, the amplifier gain (0x14) and the boost
+ * voltage per volume step; none of it is taken over: the driver starts
+ * with gain 0 and the lowest boost voltage.
+ *
+ * The stock kernel runs this bus at 400 kHz (its default); this is the
+ * mainline default of 100 kHz.
+ */
+&hsi2c_0 {
+	status = "okay";
+
+	speaker_amp: amplifier@31 {
+		compatible = "maxim,max98506";
+		reg = <0x31>;
+		#sound-dai-cells = <0>;
+
+		pinctrl-0 = <&amp_ctrl>;
+		pinctrl-names = "default";
+
+		vmon-slot-no = <2>;
+		imon-slot-no = <0>;
+	};
+};
+
+&hsi2c_1 {
+	/*
+	 * MAX77854: MUIC, fuel gauge, PMIC (haptic, RGB LED) and charger, one
+	 * I2C address each.  They share one interrupt line (GPA1[6], low
+	 * active): the PMIC address tells which part raised it (0 charger,
+	 * 1 top level, 2 fuel gauge, 3 MUIC) and is the interrupt controller
+	 * for the parts; charger and MUIC are interrupt controllers for
+	 * their own events, numbered by register bit.  The battery device
+	 * is the only consumer.
+	 */
+	status = "okay";
+
+	max77854_muic: muic@25 {
+		compatible = "maxim,max77854-muic";
+		reg = <0x25>;
+		interrupts-extended = <&max77854 3>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		connector {
+			compatible = "maxim,max77854-usb-connector", "usb-b-connector";
+			label = "micro-USB";
+			type = "micro";
+			vbus-supply = <&otg_vbus>;
+			interrupts-extended = <&max77854_muic 0>,
+					      <&max77854_charger 0>;
+			interrupt-names = "adc", "bypass";
+
+			port {
+				muic_usb_ep: endpoint {
+					remote-endpoint = <&usb_drd_ep>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * Registers as the MAX17047.  10 mOhm sense resistor: Samsung's
+	 * driver takes 0.5 mAh and 156.25 uA per LSB (fuelgauge,fg_resistor
+	 * = <1>).  The gauge keeps its learned state over restarts and the
+	 * boot loader has programmed it; hero2,read-only keeps the driver
+	 * from writing to it, with the one exception below.
+	 *
+	 * The gauge has no thermistor (Samsung writes the temperature into
+	 * it), so "temp" comes from the battery thermistor on ADC channel 1
+	 * with battery,temp_table_adc/_data of the stock device tree: raw ADC
+	 * value, tenths of a degree.  The driver copies that temperature
+	 * into the gauge's Temperature register every 30 s, as the gauge
+	 * expects with Config.Tex set (max17042_battery.hero2_write_temp=0
+	 * stops it).  Limits for "health" are the stock
+	 * battery,temp_high_threshold_normal and temp_low_threshold_normal.
+	 */
+	max77854_fuelgauge: fuelgauge@36 {
+		compatible = "maxim,max77854-fuelgauge";
+		reg = <0x36>;
+		hero2,read-only;
+		maxim,rsns-microohm = <10000>;
+		maxim,over-heat-temp = <500>;
+		maxim,cold-temp = <0>;
+
+		io-channels = <&adc 1>;
+		io-channel-names = "temp";
+		hero2,temp-table =
+			<297 900>, <347 850>, <406 800>, <476 750>,
+			<564 700>, <642 650>, <754 600>, <828 570>,
+			<879 550>, <934 530>, <1030 500>, <1127 470>,
+			<1194 450>, <1265 430>, <1370 400>, <1484 370>,
+			<1573 350>, <1657 330>, <1787 300>, <1922 270>,
+			<2016 250>, <2253 200>, <2482 150>, <2706 100>,
+			<2927 50>, <3007 30>, <3123 0>, <3228 (-30)>,
+			<3297 (-50)>, <3361 (-70)>, <3445 (-100)>,
+			<3585 (-150)>, <3710 (-200)>;
+	};
+
+	max77854: pmic@66 {
+		compatible = "maxim,max77854";
+		reg = <0x66>;
+		interrupts-extended = <&gpa1 6 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		pinctrl-0 = <&max77854_irq>;
+		pinctrl-names = "default";
+
+		/* led_w, led_r, led_g, led_b; off until user space sets one */
+		rgb {
+			compatible = "maxim,max77854-rgb";
+		};
+
+		/*
+		 * Linear resonant actuator.  PWM period and full strength
+		 * duty cycle from the stock device tree (haptic,period =
+		 * 37820, haptic,duty = 32850): 26.44 kHz, which the chip
+		 * divides by 128 to drive the motor at 206.6 Hz.  The motor
+		 * supply (VDD_MOT_3.3V, LDO34) is on from the boot loader and
+		 * marked always-on; the driver's enable and disable do not
+		 * switch it.
+		 */
+		haptic {
+			compatible = "maxim,max77854-haptic";
+			pwms = <&pwm 1 37820 0>;
+			hero2,max-duty-ns = <32850>;
+			haptic-supply = <&s2mps16_ldo34>;
+		};
+	};
+
+	/*
+	 * Runs as the boot loader programmed it; the battery device above
+	 * may switch charging off and lower charge current and float voltage.
+	 * The input current limit (500 mA from the boot loader) may be set
+	 * up to the value here, which is battery,input_current_limit for a
+	 * wall charger in the stock device tree; the battery device only
+	 * does that with hero2_battery.cable_current=1.
+	 */
+	max77854_charger: charger@69 {
+		compatible = "maxim,max77854-charger";
+		reg = <0x69>;
+		input-current-limit-microamp = <1800000>;
+		interrupts-extended = <&max77854 0>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		otg_vbus: otg-vbus {
+			regulator-name = "otg-vbus";
+			regulator-min-microvolt = <5000000>;
+			regulator-max-microvolt = <5000000>;
+		};
+	};
+};
+
+/*
+ * S2MPB02 sub-PMIC: camera, OIS and touch key rails, rear flash LED.
+ *
+ * Names as in the stock device tree. The camera module rails (buck2,
+ * ldo1-ldo15, ldo17) have the stock voltages as well: fixed ones are
+ * written at registration if their register holds another value (the
+ * rail stays off), ranges are where the camera driver chooses within
+ * Samsung's sequences. Nothing switches them on except the camera driver
+ * while a camera module is powered.
+ *
+ * buck1 (VDD_1P3_EXT) and bb have no voltage here: stock marks them
+ * always-on at 1.3 V and 2.6-4.0 V; they are kept as the boot loader left
+ * them ("hero2,keep-boot-state": a rail without a described voltage that
+ * is on at boot stays on). The interrupt line (GPI2[6])
+ * is not used.
+ */
+&hsi2c_9 {
+	status = "okay";
+
+	pmic@59 {
+		compatible = "samsung,s2mpb02";
+		reg = <0x59>;
+		hero2,keep-boot-state;
+
+		regulators {
+			/*
+			 * buck1 and the buck-boost as in the stock device tree:
+			 * always on, buck1 at 1.3 V (the boot loader leaves 1.6 V).
+			 * The boot loader also leaves both enable fields at 01,
+			 * "on while PWREN is high", and with that the companion
+			 * chip never answers (l24-618-r42); always-on makes the
+			 * regulator core write 11 at boot, as on stock.
+			 */
+			s2mpb02_buck1: buck1 {
+				regulator-name = "VDD_1P3_EXT";
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <1300000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			s2mpb02_buck2: buck2 {
+				regulator-name = "VDDD_CORE_0.8V_COMP";
+				/* 0.65-0.85 V: Samsung sets the companion core by its power bin */
+				regulator-min-microvolt = <650000>;
+				regulator-max-microvolt = <850000>;
+			};
+
+			s2mpb02_ldo1: ldo1 {
+				regulator-name = "VDDD_NORET_0.9V_COMP";
+				regulator-min-microvolt = <950000>;
+				regulator-max-microvolt = <950000>;
+			};
+
+			s2mpb02_ldo2: ldo2 {
+				regulator-name = "VDDD_CORE_1.0V_COMP";
+				regulator-min-microvolt = <1000000>;
+				regulator-max-microvolt = <1000000>;
+			};
+
+			s2mpb02_ldo3: ldo3 {
+				regulator-name = "VDDD_1.2V_CAM";
+				/* 1.05 V in the sequences */
+				regulator-min-microvolt = <1000000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			s2mpb02_ldo4: ldo4 {
+				regulator-name = "VDDD_RET_1.0V_COMP";
+				/* 1.05 V in the sequences */
+				regulator-min-microvolt = <700000>;
+				regulator-max-microvolt = <1050000>;
+			};
+
+			s2mpb02_ldo5: ldo5 {
+				regulator-name = "VDDD_1.2V_VT";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			s2mpb02_ldo6: ldo6 {
+				regulator-name = "VDDIO_1.8V_VT";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			s2mpb02_ldo7: ldo7 {
+				regulator-name = "VDDIO_1.8V_CAM";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			s2mpb02_ldo8: ldo8 {
+				regulator-name = "VDDIO_1.8V_COMP";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			s2mpb02_ldo9: ldo9 {
+				regulator-name = "VDDA_1.8V_COMP";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			s2mpb02_ldo10: ldo10 {
+				regulator-name = "VDDA_1.8V_CAM";
+				regulator-min-microvolt = <1875000>;
+				regulator-max-microvolt = <1875000>;
+			};
+
+			s2mpb02_ldo11: ldo11 {
+				regulator-name = "VDDA_2.9V_CAM";
+				/* 1.2 V, then 2.875 V in the sequences */
+				regulator-min-microvolt = <1000000>;
+				regulator-max-microvolt = <2950000>;
+			};
+
+			s2mpb02_ldo12: ldo12 {
+				regulator-name = "VDDAF_2.8V_CAM";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			s2mpb02_ldo13: ldo13 {
+				regulator-name = "VDDA_2.9V_VT";
+				regulator-min-microvolt = <2900000>;
+				regulator-max-microvolt = <2900000>;
+			};
+
+			s2mpb02_ldo14: ldo14 {
+				regulator-name = "OIS_VM_2.8V";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			s2mpb02_ldo15: ldo15 {
+				regulator-name = "OIS_VDD_2.8V";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			s2mpb02_ldo16: ldo16 {
+				regulator-name = "TOUCH_VDD_3.3V";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-boot-on;
+			};
+
+			s2mpb02_ldo17: ldo17 {
+				regulator-name = "OIS_VDD_1.8V";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			/* SD card supply, voltage as in the stock device tree */
+			s2mpb02_ldo18: ldo18 {
+				regulator-name = "vmmc";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			/* No name in the stock device tree; 3.5 V from the boot loader. */
+			s2mpb02_bb: bb {
+				regulator-min-microvolt = <2600000>;
+				regulator-max-microvolt = <4000000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+		};
+
+		/*
+		 * Rear flash LED, stock values: capture flash 1000 mA for at
+		 * most 500 ms, pre-flash (torch through the flash pins)
+		 * 180 mA. The ISP firmware fires both through GPC0[2]/[3]
+		 * (fimc_is_flash_is below).
+		 */
+		led {
+			compatible = "samsung,s2mpb02-flash-led";
+			flash-max-microamp = <1000000>;
+			flash-max-timeout-us = <500000>;
+			led-max-microamp = <180000>;
+		};
+	};
+};
+
+/*
+ * Display (CONFIG_EXYNOS_DECON_8890).  Without that driver these nodes bind
+ * nothing and change nothing.
+ *
+ * GPIOs as in the stock device tree; the driver uses the raw line levels
+ * like the stock driver does (reset: 1 = out of reset).  No GPIO is driven
+ * and no pin function changes before the first panel power sequence, apart
+ * from the two inputs (TE interrupt, panel type).
+ */
+&decon_f {
+	/* TE as an interrupt (time stamps); the trigger itself is gpb0-1 */
+	te-gpios = <&gpb0 0 GPIO_ACTIVE_HIGH>;
+	/* the boot loader's picture, copied into fb0 when taking over */
+	memory-region = <&cont_splash_mem>;
+	/* fb0 memory: contiguous ION heap 6 (vscaler_heap) */
+	samsung,fb-ion-heap-id = <6>;
+	status = "okay";
+};
+
+&sysmmu_disp0_0 {
+	status = "okay";
+};
+
+&sysmmu_disp0_1 {
+	status = "okay";
+};
+
+/*
+ * Video codec: MFC with its clock controller and its two sysmmus. Nothing
+ * in the block is touched before the first open of a codec node except
+ * what the clock controller and the sysmmus read at probe; the domain is on
+ * from the boot loader.
+ */
+&cmu_mfc {
+	status = "okay";
+};
+
+&sysmmu_mfc_0 {
+	status = "okay";
+};
+
+&sysmmu_mfc_1 {
+	status = "okay";
+};
+
+&mfc {
+	status = "okay";
+};
+
+/*
+ * Scalers: MSCL with its clock controller and the sysmmus of the two
+ * scalers. The domain is on from the boot loader and kept on
+ * (exynos-pm-domains.c). The display HAL puts camera and video layers
+ * through /dev/video50, the camera HAL uses the scalers too.
+ */
+&cmu_mscl {
+	status = "okay";
+};
+
+&sysmmu_mscl_0 {
+	status = "okay";
+};
+
+&sysmmu_mscl_1 {
+	status = "okay";
+};
+
+&scaler_0 {
+	status = "okay";
+};
+
+&scaler_1 {
+	status = "okay";
+};
+
+/*
+ * Hardware JPEG (SMFC) in the same MSCL block: /dev/video12 for the camera
+ * HAL (libhwjpeg).
+ */
+&sysmmu_jpeg {
+	status = "okay";
+};
+
+&jpeg {
+	status = "okay";
+};
+
+/*
+ * Camera blocks: the four power domains CAM1 <- CAM0 <- ISP1 <- ISP0 (each the
+ * parent of the next), their clock controllers and their six sysmmus. All
+ * four domains are on from the boot loader.
+ *
+ * With the defaults of the drivers nothing changes when the kernel starts:
+ * the clock controllers probe (they read their registers) and are held
+ * resumed, which keeps every clock of the blocks as the boot loader left it;
+ * the sysmmus are not probed and the domains are not switched before
+ * exynos_pm_domains.{cam1,cam0,isp1,isp0}_keep and
+ * clk_exynos8890.{cam1,cam0,isp1,isp0}_hold say so.
+ */
+&cmu_cam0 {
+	status = "okay";
+};
+
+&cmu_cam0_local {
+	status = "okay";
+};
+
+&cmu_cam1 {
+	status = "okay";
+};
+
+&cmu_cam1_local {
+	status = "okay";
+};
+
+&cmu_isp0 {
+	status = "okay";
+};
+
+&cmu_isp0_local {
+	status = "okay";
+};
+
+&cmu_isp1 {
+	status = "okay";
+};
+
+&cmu_isp1_local {
+	status = "okay";
+};
+
+&sysmmu_cam0 {
+	status = "okay";
+};
+
+&sysmmu_cam1_0 {
+	status = "okay";
+};
+
+&sysmmu_cam1_1 {
+	status = "okay";
+};
+
+&sysmmu_cam1_2 {
+	status = "okay";
+};
+
+&sysmmu_cam1_3 {
+	status = "okay";
+};
+
+&sysmmu_isp0 {
+	status = "okay";
+};
+
+/*
+ * Camera: FIMC-IS with Samsung's driver. Everything below is Samsung's device
+ * tree for this board revision (9) in the syntax of this tree; the driver
+ * reads it as it did on Samsung's kernel. Rear: IMX260 (or S5K2L1) behind
+ * the companion chip, with OIS and autofocus; front: S5K4E6.
+ *
+ * GPIO cells are Samsung's: the driver uses the numbers and writes raw
+ * levels, the third cell means nothing to it.
+ *
+ * Supplies are not named here: the power sequences of the driver ask for
+ * the regulators by their names (S2MPB02 above).
+ *
+ * The bus levels per scenario (fimc_is_dvfs) are Samsung's; this kernel
+ * changes no bus voltage and uses only their CAM column (see &fimc_is).
+ */
+&pinctrl_peric0 {
+	fimc_is_flash_is: fimc-is-flash-is-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpc0-2", "gpc0-3";
+	};
+
+	fimc_is_mclk0_out: fimc-is-mclk0-out-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV2>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpk0-0";
+	};
+
+	fimc_is_mclk1_out: fimc-is-mclk1-out-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpk0-1";
+	};
+
+	fimc_is_mclk2_out: fimc-is-mclk2-out-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV3>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpk0-2";
+	};
+
+	fimc_is_mclk0_fn: fimc-is-mclk0-fn-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV3>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpk0-0";
+	};
+
+	fimc_is_mclk1_fn: fimc-is-mclk1-fn-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpk0-1";
+	};
+
+	/* the companion's I2C: bit-banged by the host, or the camera firmware's I2C0 */
+	fimc_is_i2c0_off: fimc-is-i2c0-off-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc2-1", "gpc2-0";
+	};
+
+	fimc_is_i2c0_host: fimc-is-i2c0-host-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc2-1", "gpc2-0";
+	};
+
+	fimc_is_i2c0_fw: fimc-is-i2c0-fw-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc2-1", "gpc2-0";
+	};
+
+	fimc_is_i2c1_out: fimc-is-i2c1-out-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-val = <0>;
+		samsung,pins = "gpc2-3", "gpc2-2";
+	};
+
+	fimc_is_mclk2_fn: fimc-is-mclk2-fn-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpk0-2";
+	};
+
+	fimc_is_i2c1: fimc-is-i2c1-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc2-3", "gpc2-2";
+	};
+
+	fimc_is_spi_pin0_out: fimc-is-spi-pin0-out-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-val = <0>;
+		samsung,pins = "gpc3-3", "gpc3-2", "gpc3-0";
+	};
+
+	fimc_is_spi_pin0_fn: fimc-is-spi-pin0-fn-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-val = <0>;
+		samsung,pins = "gpc3-3", "gpc3-2", "gpc3-0";
+	};
+
+	fimc_is_spi_ssn0_out: fimc-is-spi-ssn0-out-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc3-1";
+	};
+
+	fimc_is_spi_ssn0_fn: fimc-is-spi-ssn0-fn-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc3-1";
+	};
+
+	fimc_is_spi_ssn0_inpd: fimc-is-spi-ssn0-inpd-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pins = "gpc3-1";
+	};
+
+	fimc_is_spi_ssn0_inpu: fimc-is-spi-ssn0-inpu-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pins = "gpc3-1";
+	};
+
+	fimc_is_spi_pin1_out: fimc-is-spi-pin1-out-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-val = <0>;
+		samsung,pins = "gpc3-7", "gpc3-6", "gpc3-4";
+	};
+
+	fimc_is_spi_pin1_fn: fimc-is-spi-pin1-fn-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-val = <0>;
+		samsung,pins = "gpc3-7", "gpc3-6", "gpc3-4";
+	};
+
+	fimc_is_comp_int_out: fimc-is-comp-int-out-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-val = <0>;
+		samsung,pins = "gpc0-0";
+	};
+
+	fimc_is_spi_ssn1_out: fimc-is-spi-ssn1-out-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc3-5";
+	};
+
+	fimc_is_comp_int_fn: fimc-is-comp-int-fn-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc0-0";
+	};
+
+	fimc_is_spi_ssn1_fn: fimc-is-spi-ssn1-fn-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc3-5";
+	};
+
+	fimc_is_hsi2c_off: fimc-is-hsi2c-off-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpd2-3", "gpd2-2";
+	};
+
+	fimc_is_i2c2_off: fimc-is-i2c2-off-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc2-5", "gpc2-4";
+	};
+
+	fimc_is_ois_hsi2c_on: fimc-is-ois-hsi2c-on-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpd2-3", "gpd2-2";
+	};
+
+	fimc_is_i2c2_fw: fimc-is-i2c2-fw-pins {
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpc2-5", "gpc2-4";
+	};
+};
+
+&fimc_is {
+	pinctrl-names = "default", "release";
+	pinctrl-0 = <&fimc_is_flash_is &fimc_is_mclk0_out &fimc_is_mclk1_out
+		     &fimc_is_mclk2_out>;
+	pinctrl-1;
+	/*
+	 * Only read: the camera clock level is checked against the voltage
+	 * the boot loader left on these rails. Nothing sets them.
+	 */
+	vdd_dispcam-supply = <&s2mps16_buck5>;
+	vdd_int-supply = <&s2mps16_buck4>;
+	status = "okay";
+
+	vender {
+		rear_sensor_id = <109>;		/* IMX260 */
+		front_sensor_id = <21>;		/* S5K4E6 */
+		use_module_check;
+		use_ois_hsi2c;
+		use_ois;
+		check_sensor_vendor;
+		total_camera_num = <2>;
+
+		camera_info0 {
+			isp = <0>;
+			cal_memory = <1>;	/* F-ROM, SPI */
+			read_version = <0>;
+			core_voltage = <1>;
+			upgrade = <0>;
+			fw_write = <0>;
+			fw_dump = <0>;
+			companion = <1>;
+			ois = <1>;
+		};
+
+		camera_info1 {
+			isp = <0>;
+			cal_memory = <2>;	/* EEPROM, I2C */
+			read_version = <0>;
+			core_voltage = <0>;
+			upgrade = <0>;
+			fw_write = <0>;
+			fw_dump = <0>;
+			companion = <1>;
+			ois = <0>;
+		};
+	};
+
+	/*
+	 * Samsung's bus levels per camera scenario (kHz), table 0 for HAL 1,
+	 * table 1 for HAL 3, as in Samsung's device tree. The driver takes
+	 * the CAM column as the camera clock level it asks for, capped at the
+	 * fastest level vdd_dispcam allows as the boot loader left it (no
+	 * voltage is set); INT, MIF, I2C and HPG are only logged.
+	 */
+	fimc_is_dvfs {
+
+		table0 {
+			desc = "dvfs table v0.4 for 16M/5M";
+
+			default_int = <690000>;
+			default_cam = <690000>;
+			default_mif = <1794000>;
+			default_i2c = <0>;
+			default_hpg = <1>;
+
+			front_preview_int = <640000>;
+			front_preview_cam = <640000>;
+			front_preview_mif = <845000>;
+			front_preview_i2c = <0>;
+			front_preview_hpg = <1>;
+
+			front_capture_int = <690000>;
+			front_capture_cam = <640000>;
+			front_capture_mif = <1794000>;
+			front_capture_i2c = <0>;
+			front_capture_hpg = <1>;
+
+			front_video_int = <640000>;
+			front_video_cam = <640000>;
+			front_video_mif = <845000>;
+			front_video_i2c = <0>;
+			front_video_hpg = <1>;
+
+			front_video_whd_int = <640000>;
+			front_video_whd_cam = <640000>;
+			front_video_whd_mif = <845000>;
+			front_video_whd_i2c = <0>;
+			front_video_whd_hpg = <1>;
+
+			front_video_capture_int = <690000>;
+			front_video_capture_cam = <640000>;
+			front_video_capture_mif = <1794000>;
+			front_video_capture_i2c = <0>;
+			front_video_capture_hpg = <1>;
+
+			front_video_whd_capture_int = <690000>;
+			front_video_whd_capture_cam = <640000>;
+			front_video_whd_capture_mif = <1794000>;
+			front_video_whd_capture_i2c = <0>;
+			front_video_whd_capture_hpg = <1>;
+
+			front_no_preproc_int = <640000>;
+			front_no_preproc_cam = <640000>;
+			front_no_preproc_mif = <845000>;
+			front_no_preproc_i2c = <0>;
+			front_no_preproc_hpg = <1>;
+
+			front_vt1_int = <640000>;
+			front_vt1_cam = <640000>;
+			front_vt1_mif = <845000>;
+			front_vt1_i2c = <0>;
+			front_vt1_hpg = <1>;
+
+			front_vt2_int = <640000>;
+			front_vt2_cam = <640000>;
+			front_vt2_mif = <845000>;
+			front_vt2_i2c = <0>;
+			front_vt2_hpg = <1>;
+
+			front_vt4_int = <640000>;
+			front_vt4_cam = <640000>;
+			front_vt4_mif = <845000>;
+			front_vt4_i2c = <0>;
+			front_vt4_hpg = <1>;
+
+			rear_preview_fhd_int = <650000>;
+			rear_preview_fhd_cam = <670000>;
+			rear_preview_fhd_mif = <845000>;
+			rear_preview_fhd_i2c = <0>;
+			rear_preview_fhd_hpg = <1>;
+
+			rear_preview_whd_int = <660000>;
+			rear_preview_whd_cam = <670000>;
+			rear_preview_whd_mif = <1014000>;
+			rear_preview_whd_i2c = <0>;
+			rear_preview_whd_hpg = <1>;
+
+			rear_preview_uhd_int = <660000>;
+			rear_preview_uhd_cam = <670000>;
+			rear_preview_uhd_mif = <1352000>;
+			rear_preview_uhd_i2c = <0>;
+			rear_preview_uhd_hpg = <1>;
+
+			rear_preview_uhd_60fps_int = <680000>;
+			rear_preview_uhd_60fps_cam = <680000>;
+			rear_preview_uhd_60fps_mif = <1794000>;
+			rear_preview_uhd_60fps_i2c = <0>;
+			rear_preview_uhd_60fps_hpg = <1>;
+
+			rear_capture_int = <690000>;
+			rear_capture_cam = <670000>;
+			rear_capture_mif = <1794000>;
+			rear_capture_i2c = <0>;
+			rear_capture_hpg = <1>;
+
+			rear_video_fhd_int = <650000>;
+			rear_video_fhd_cam = <670000>;
+			rear_video_fhd_mif = <845000>;
+			rear_video_fhd_i2c = <0>;
+			rear_video_fhd_hpg = <1>;
+
+			rear_video_whd_int = <660000>;
+			rear_video_whd_cam = <670000>;
+			rear_video_whd_mif = <1014000>;
+			rear_video_whd_i2c = <0>;
+			rear_video_whd_hpg = <1>;
+
+			rear_video_uhd_int = <660000>;
+			rear_video_uhd_cam = <670000>;
+			rear_video_uhd_mif = <1352000>;
+			rear_video_uhd_i2c = <0>;
+			rear_video_uhd_hpg = <1>;
+
+			rear_video_uhd_60fps_int = <680000>;
+			rear_video_uhd_60fps_cam = <680000>;
+			rear_video_uhd_60fps_mif = <1794000>;
+			rear_video_uhd_60fps_i2c = <0>;
+			rear_video_uhd_60fps_hpg = <1>;
+
+			rear_video_fhd_capture_int = <690000>;
+			rear_video_fhd_capture_cam = <670000>;
+			rear_video_fhd_capture_mif = <1794000>;
+			rear_video_fhd_capture_i2c = <0>;
+			rear_video_fhd_capture_hpg = <1>;
+
+			rear_video_whd_capture_int = <690000>;
+			rear_video_whd_capture_cam = <670000>;
+			rear_video_whd_capture_mif = <1794000>;
+			rear_video_whd_capture_i2c = <0>;
+			rear_video_whd_capture_hpg = <1>;
+
+			rear_video_uhd_capture_int = <690000>;
+			rear_video_uhd_capture_cam = <670000>;
+			rear_video_uhd_capture_mif = <1794000>;
+			rear_video_uhd_capture_i2c = <0>;
+			rear_video_uhd_capture_hpg = <1>;
+
+			dual_preview_int = <630000>;
+			dual_preview_cam = <670000>;
+			dual_preview_mif = <845000>;
+			dual_preview_i2c = <0>;
+			dual_preview_hpg = <1>;
+
+			dual_capture_int = <690000>;
+			dual_capture_cam = <670000>;
+			dual_capture_mif = <1794000>;
+			dual_capture_i2c = <0>;
+			dual_capture_hpg = <1>;
+
+			dual_video_int = <630000>;
+			dual_video_cam = <670000>;
+			dual_video_mif = <845000>;
+			dual_video_i2c = <0>;
+			dual_video_hpg = <1>;
+
+			dual_video_capture_int = <690000>;
+			dual_video_capture_cam = <670000>;
+			dual_video_capture_mif = <1794000>;
+			dual_video_capture_i2c = <0>;
+			dual_video_capture_hpg = <1>;
+
+			preview_high_speed_fps_int = <670000>;
+			preview_high_speed_fps_cam = <680000>;
+			preview_high_speed_fps_mif = <1014000>;
+			preview_high_speed_fps_i2c = <0>;
+			preview_high_speed_fps_hpg = <1>;
+
+			video_high_speed_60fps_swvdis_int = <650000>;
+			video_high_speed_60fps_swvdis_cam = <680000>;
+			video_high_speed_60fps_swvdis_mif = <1144000>;
+			video_high_speed_60fps_swvdis_i2c = <0>;
+			video_high_speed_60fps_swvdis_hpg = <1>;
+
+			video_high_speed_60fps_int = <650000>;
+			video_high_speed_60fps_cam = <680000>;
+			video_high_speed_60fps_mif = <1014000>;
+			video_high_speed_60fps_i2c = <0>;
+			video_high_speed_60fps_hpg = <1>;
+
+			video_high_speed_120fps_int = <670000>;
+			video_high_speed_120fps_cam = <680000>;
+			video_high_speed_120fps_mif = <1014000>;
+			video_high_speed_120fps_i2c = <0>;
+			video_high_speed_120fps_hpg = <1>;
+
+			video_high_speed_240fps_int = <680000>;
+			video_high_speed_240fps_cam = <680000>;
+			video_high_speed_240fps_mif = <1539000>;
+			video_high_speed_240fps_i2c = <0>;
+			video_high_speed_240fps_hpg = <1>;
+
+			ext_rear_int = <650000>;
+			ext_rear_cam = <690000>;
+			ext_rear_mif = <845000>;
+			ext_rear_i2c = <0>;
+			ext_rear_hpg = <1>;
+
+			ext_front_int = <640000>;
+			ext_front_cam = <690000>;
+			ext_front_mif = <845000>;
+			ext_front_i2c = <0>;
+			ext_front_hpg = <1>;
+
+			max_int = <690000>;
+			max_cam = <690000>;
+			max_mif = <1794000>;
+			max_i2c = <0>;
+			max_hpg = <1>;
+		};
+
+		table1 {
+			desc = "DVFS table for HAL3";
+
+			default_int = <690000>;
+			default_cam = <690000>;
+			default_mif = <1794000>;
+			default_i2c = <0>;
+			default_hpg = <1>;
+
+			front_preview_int = <650000>;
+			front_preview_cam = <640000>;
+			front_preview_mif = <845000>;
+			front_preview_i2c = <0>;
+			front_preview_hpg = <1>;
+
+			front_capture_int = <690000>;
+			front_capture_cam = <640000>;
+			front_capture_mif = <1794000>;
+			front_capture_i2c = <0>;
+			front_capture_hpg = <1>;
+
+			front_video_int = <650000>;
+			front_video_cam = <640000>;
+			front_video_mif = <845000>;
+			front_video_i2c = <0>;
+			front_video_hpg = <1>;
+
+			front_video_whd_int = <650000>;
+			front_video_whd_cam = <640000>;
+			front_video_whd_mif = <845000>;
+			front_video_whd_i2c = <0>;
+			front_video_whd_hpg = <1>;
+
+			front_video_capture_int = <690000>;
+			front_video_capture_cam = <640000>;
+			front_video_capture_mif = <1794000>;
+			front_video_capture_i2c = <0>;
+			front_video_capture_hpg = <1>;
+
+			front_video_whd_capture_int = <690000>;
+			front_video_whd_capture_cam = <640000>;
+			front_video_whd_capture_mif = <1794000>;
+			front_video_whd_capture_i2c = <0>;
+			front_video_whd_capture_hpg = <1>;
+
+			front_no_preproc_int = <640000>;
+			front_no_preproc_cam = <640000>;
+			front_no_preproc_mif = <845000>;
+			front_no_preproc_i2c = <0>;
+			front_no_preproc_hpg = <1>;
+
+			front_vt1_int = <650000>;
+			front_vt1_cam = <640000>;
+			front_vt1_mif = <845000>;
+			front_vt1_i2c = <0>;
+			front_vt1_hpg = <1>;
+
+			front_vt2_int = <650000>;
+			front_vt2_cam = <640000>;
+			front_vt2_mif = <845000>;
+			front_vt2_i2c = <0>;
+			front_vt2_hpg = <1>;
+
+			front_vt4_int = <650000>;
+			front_vt4_cam = <640000>;
+			front_vt4_mif = <845000>;
+			front_vt4_i2c = <0>;
+			front_vt4_hpg = <1>;
+
+			rear_preview_fhd_int = <670000>;
+			rear_preview_fhd_cam = <670000>;
+			rear_preview_fhd_mif = <1539000>;
+			rear_preview_fhd_i2c = <0>;
+			rear_preview_fhd_hpg = <1>;
+
+			rear_preview_whd_int = <670000>;
+			rear_preview_whd_cam = <670000>;
+			rear_preview_whd_mif = <1539000>;
+			rear_preview_whd_i2c = <0>;
+			rear_preview_whd_hpg = <1>;
+
+			rear_preview_uhd_int = <670000>;
+			rear_preview_uhd_cam = <670000>;
+			rear_preview_uhd_mif = <1539000>;
+			rear_preview_uhd_i2c = <0>;
+			rear_preview_uhd_hpg = <1>;
+
+			rear_preview_uhd_60fps_int = <680000>;
+			rear_preview_uhd_60fps_cam = <680000>;
+			rear_preview_uhd_60fps_mif = <1794000>;
+			rear_preview_uhd_60fps_i2c = <0>;
+			rear_preview_uhd_60fps_hpg = <1>;
+
+			rear_capture_int = <670000>;
+			rear_capture_cam = <670000>;
+			rear_capture_mif = <1794000>;
+			rear_capture_i2c = <0>;
+			rear_capture_hpg = <1>;
+
+			rear_video_fhd_int = <670000>;
+			rear_video_fhd_cam = <670000>;
+			rear_video_fhd_mif = <1539000>;
+			rear_video_fhd_i2c = <0>;
+			rear_video_fhd_hpg = <1>;
+
+			rear_video_whd_int = <670000>;
+			rear_video_whd_cam = <670000>;
+			rear_video_whd_mif = <1014000>;
+			rear_video_whd_i2c = <0>;
+			rear_video_whd_hpg = <1>;
+
+			rear_video_uhd_int = <670000>;
+			rear_video_uhd_cam = <670000>;
+			rear_video_uhd_mif = <1352000>;
+			rear_video_uhd_i2c = <0>;
+			rear_video_uhd_hpg = <1>;
+
+			rear_video_uhd_60fps_int = <680000>;
+			rear_video_uhd_60fps_cam = <680000>;
+			rear_video_uhd_60fps_mif = <1794000>;
+			rear_video_uhd_60fps_i2c = <0>;
+			rear_video_uhd_60fps_hpg = <1>;
+
+			rear_video_fhd_capture_int = <670000>;
+			rear_video_fhd_capture_cam = <670000>;
+			rear_video_fhd_capture_mif = <1794000>;
+			rear_video_fhd_capture_i2c = <0>;
+			rear_video_fhd_capture_hpg = <1>;
+
+			rear_video_whd_capture_int = <670000>;
+			rear_video_whd_capture_cam = <670000>;
+			rear_video_whd_capture_mif = <1794000>;
+			rear_video_whd_capture_i2c = <0>;
+			rear_video_whd_capture_hpg = <1>;
+
+			rear_video_uhd_capture_int = <670000>;
+			rear_video_uhd_capture_cam = <670000>;
+			rear_video_uhd_capture_mif = <1794000>;
+			rear_video_uhd_capture_i2c = <0>;
+			rear_video_uhd_capture_hpg = <1>;
+
+			dual_preview_int = <690000>;
+			dual_preview_cam = <670000>;
+			dual_preview_mif = <1352000>;
+			dual_preview_i2c = <0>;
+			dual_preview_hpg = <1>;
+
+			dual_capture_int = <690000>;
+			dual_capture_cam = <670000>;
+			dual_capture_mif = <1794000>;
+			dual_capture_i2c = <0>;
+			dual_capture_hpg = <1>;
+
+			dual_video_int = <690000>;
+			dual_video_cam = <670000>;
+			dual_video_mif = <1352000>;
+			dual_video_i2c = <0>;
+			dual_video_hpg = <1>;
+
+			dual_video_capture_int = <690000>;
+			dual_video_capture_cam = <670000>;
+			dual_video_capture_mif = <1794000>;
+			dual_video_capture_i2c = <0>;
+			dual_video_capture_hpg = <1>;
+
+			preview_high_speed_fps_int = <670000>;
+			preview_high_speed_fps_cam = <680000>;
+			preview_high_speed_fps_mif = <1014000>;
+			preview_high_speed_fps_i2c = <0>;
+			preview_high_speed_fps_hpg = <1>;
+
+			video_high_speed_60fps_swvdis_int = <680000>;
+			video_high_speed_60fps_swvdis_cam = <680000>;
+			video_high_speed_60fps_swvdis_mif = <1014000>;
+			video_high_speed_60fps_swvdis_i2c = <0>;
+			video_high_speed_60fps_swvdis_hpg = <1>;
+
+			video_high_speed_60fps_int = <680000>;
+			video_high_speed_60fps_cam = <680000>;
+			video_high_speed_60fps_mif = <1014000>;
+			video_high_speed_60fps_i2c = <0>;
+			video_high_speed_60fps_hpg = <1>;
+
+			video_high_speed_120fps_int = <670000>;
+			video_high_speed_120fps_cam = <680000>;
+			video_high_speed_120fps_mif = <1014000>;
+			video_high_speed_120fps_i2c = <0>;
+			video_high_speed_120fps_hpg = <1>;
+
+			video_high_speed_240fps_int = <680000>;
+			video_high_speed_240fps_cam = <680000>;
+			video_high_speed_240fps_mif = <1539000>;
+			video_high_speed_240fps_i2c = <0>;
+			video_high_speed_240fps_hpg = <1>;
+
+			ext_rear_int = <650000>;
+			ext_rear_cam = <690000>;
+			ext_rear_mif = <845000>;
+			ext_rear_i2c = <0>;
+			ext_rear_hpg = <1>;
+
+			ext_front_int = <640000>;
+			ext_front_cam = <690000>;
+			ext_front_mif = <845000>;
+			ext_front_i2c = <0>;
+			ext_front_hpg = <1>;
+
+			max_int = <690000>;
+			max_cam = <690000>;
+			max_mif = <1794000>;
+			max_i2c = <0>;
+			max_hpg = <1>;
+		};
+	};
+};
+
+&fimc_is_sensor0 {
+	status = "okay";
+};
+
+&fimc_is_sensor1 {
+	status = "okay";
+};
+
+&fimc_is_sensor2 {
+	status = "okay";
+};
+
+&fimc_is_sensor3 {
+	status = "okay";
+};
+
+&fimc_is_sensor4 {
+	status = "okay";
+};
+
+&fimc_is_sensor5 {
+	status = "okay";
+};
+
+&fimc_is_preprocessor {
+	status = "okay";
+};
+
+/* The camera modules and their power sequence pins */
+/ {
+	fimc-is_sensor_2l1@5A {
+		compatible = "samsung,exynos5-fimc-is-sensor-2l1";
+		pinctrl-names = "pin0", "pin1", "pin2";
+		pinctrl-0;
+		pinctrl-1 = <&fimc_is_flash_is &fimc_is_mclk0_out &fimc_is_mclk1_out>;
+		pinctrl-2 = <&fimc_is_flash_is &fimc_is_mclk0_fn &fimc_is_mclk1_fn>;
+		position = <0>;
+		id = <0>;
+		mclk_ch = <0>;
+		sensor_i2c_ch = <0>;
+		sensor_i2c_addr = <0x5a>;
+		gpio_mclk = <&gpk0 0 1>;
+		gpio_reset = <&gpc1 0 1>;
+		gpio_prep_reset = <&gpc1 2 1>;
+		status = "okay";
+
+		af {
+			product_name = <0xc>;
+			i2c_addr = <0x18>;
+			i2c_ch = <2>;
+		};
+
+		flash {
+			product_name = <3>;
+			flash_first_gpio = <2>;
+			flash_second_gpio = <3>;
+		};
+
+		preprocessor {
+			product_name = <3>;
+			spi_channel = <1>;
+			i2c_addr = <0x7a>;
+			i2c_ch = <0>;
+			dma_ch = <2>;
+		};
+
+		ois {
+			product_name = <1>;
+			i2c_addr = <0x48>;
+			i2c_ch = <2>;
+		};
+	};
+
+	fimc-is_sensor_imx260@34 {
+		compatible = "samsung,exynos5-fimc-is-sensor-imx260";
+		pinctrl-names = "pin0", "pin1", "pin2";
+		pinctrl-0;
+		pinctrl-1 = <&fimc_is_flash_is &fimc_is_mclk0_out &fimc_is_mclk1_out>;
+		pinctrl-2 = <&fimc_is_flash_is &fimc_is_mclk0_fn &fimc_is_mclk1_fn>;
+		position = <0>;
+		id = <0>;
+		mclk_ch = <0>;
+		sensor_i2c_ch = <0>;
+		sensor_i2c_addr = <0x34>;
+		gpio_mclk = <&gpk0 0 1>;
+		gpio_reset = <&gpc1 0 1>;
+		gpio_prep_reset = <&gpc1 2 1>;
+		status = "okay";
+
+		af {
+			product_name = <0xc>;
+			i2c_addr = <0x18>;
+			i2c_ch = <2>;
+		};
+
+		flash {
+			product_name = <3>;
+			flash_first_gpio = <2>;
+			flash_second_gpio = <3>;
+		};
+
+		preprocessor {
+			product_name = <3>;
+			spi_channel = <1>;
+			i2c_addr = <0x7a>;
+			i2c_ch = <0>;
+			dma_ch = <2>;
+		};
+
+		ois {
+			product_name = <1>;
+			i2c_addr = <0x48>;
+			i2c_ch = <2>;
+		};
+	};
+
+	fimc-is_sensor_4e6_c2@6A {
+		compatible = "samsung,exynos5-fimc-is-sensor-4e6-c2";
+		pinctrl-names = "pin0", "pin1", "pin2";
+		pinctrl-0;
+		pinctrl-1 = <&fimc_is_mclk1_out &fimc_is_mclk2_out &fimc_is_i2c1_out>;
+		pinctrl-2 = <&fimc_is_mclk1_fn &fimc_is_mclk2_fn &fimc_is_i2c1>;
+		position = <1>;
+		id = <0>;
+		mclk_ch = <2>;
+		sensor_i2c_ch = <1>;
+		sensor_i2c_addr = <0x6a>;
+		gpio_mclk = <&gpk0 2 1>;
+		gpio_reset = <&gpc0 4 1>;
+		gpio_standby = <&gpc1 1 1>;
+		gpio_prep_reset = <&gpc1 2 1>;
+		status = "okay";
+
+		preprocessor {
+			product_name = <3>;
+			spi_channel = <1>;
+			i2c_addr = <0x7a>;
+			i2c_ch = <0>;
+			dma_ch = <2>;
+		};
+	};
+
+	fimc-is_sensor_4e6@6A {
+		compatible = "samsung,exynos5-fimc-is-sensor-4e6";
+		pinctrl-names = "pin0", "pin1", "pin2";
+		pinctrl-0;
+		pinctrl-1 = <&fimc_is_mclk2_out &fimc_is_i2c1>;
+		pinctrl-2 = <&fimc_is_mclk2_fn &fimc_is_i2c1>;
+		position = <1>;
+		id = <1>;
+		mclk_ch = <2>;
+		sensor_i2c_ch = <1>;
+		sensor_i2c_addr = <0x6a>;
+		gpio_mclk = <&gpk0 2 1>;
+		gpio_reset = <&gpc0 4 1>;
+		gpio_standby = <&gpc1 1 1>;
+		status = "okay";
+	};
+
+	fimc-is_sensor_4e6_c2_stdby@6A {
+		compatible = "samsung,exynos5-fimc-is-sensor-4e6-c2";
+		pinctrl-names = "pin0", "pin1", "pin2";
+		pinctrl-0;
+		pinctrl-1 = <&fimc_is_mclk1_out &fimc_is_mclk2_out &fimc_is_i2c1_out>;
+		pinctrl-2 = <&fimc_is_mclk1_fn &fimc_is_mclk2_fn &fimc_is_i2c1>;
+		position = <1>;
+		id = <5>;
+		mclk_ch = <2>;
+		sensor_i2c_ch = <1>;
+		sensor_i2c_addr = <0x6a>;
+		gpio_mclk = <&gpk0 2 1>;
+		gpio_reset = <&gpc0 4 1>;
+		gpio_standby = <&gpc1 1 1>;
+		gpio_prep_reset = <&gpc1 2 1>;
+		status = "okay";
+
+		preprocessor {
+			product_name = <3>;
+			spi_channel = <1>;
+			i2c_addr = <0x7a>;
+			i2c_ch = <0>;
+			dma_ch = <2>;
+		};
+	};
+
+	fimc-is_sensor_imx260_stdby@34 {
+		compatible = "samsung,exynos5-fimc-is-sensor-imx260";
+		pinctrl-names = "pin0", "pin1", "pin2";
+		pinctrl-0;
+		pinctrl-1 = <&fimc_is_flash_is &fimc_is_mclk0_out &fimc_is_mclk1_out>;
+		pinctrl-2 = <&fimc_is_flash_is &fimc_is_mclk0_fn &fimc_is_mclk1_fn>;
+		position = <0>;
+		id = <4>;
+		mclk_ch = <0>;
+		sensor_i2c_ch = <0>;
+		sensor_i2c_addr = <0x34>;
+		gpio_mclk = <&gpk0 0 1>;
+		gpio_reset = <&gpc1 0 1>;
+		gpio_prep_reset = <&gpc1 2 1>;
+		status = "okay";
+
+		af {
+			product_name = <0xc>;
+			i2c_addr = <0x18>;
+			i2c_ch = <2>;
+		};
+
+		flash {
+			product_name = <3>;
+			flash_first_gpio = <2>;
+			flash_second_gpio = <3>;
+		};
+
+		preprocessor {
+			product_name = <3>;
+			spi_channel = <1>;
+			i2c_addr = <0x7a>;
+			i2c_ch = <0>;
+			dma_ch = <2>;
+		};
+
+		ois {
+			product_name = <1>;
+			i2c_addr = <0x48>;
+			i2c_ch = <2>;
+		};
+	};
+
+	fimc-is_sensor_2l1_stdby@5A {
+		compatible = "samsung,exynos5-fimc-is-sensor-2l1";
+		pinctrl-names = "pin0", "pin1", "pin2";
+		pinctrl-0;
+		pinctrl-1 = <&fimc_is_flash_is &fimc_is_mclk0_out &fimc_is_mclk1_out>;
+		pinctrl-2 = <&fimc_is_flash_is &fimc_is_mclk0_fn &fimc_is_mclk1_fn>;
+		position = <0>;
+		id = <4>;
+		mclk_ch = <0>;
+		sensor_i2c_ch = <0>;
+		sensor_i2c_addr = <0x5a>;
+		gpio_mclk = <&gpk0 0 1>;
+		gpio_reset = <&gpc1 0 1>;
+		gpio_prep_reset = <&gpc1 2 1>;
+		status = "okay";
+
+		af {
+			product_name = <0xc>;
+			i2c_addr = <0x18>;
+			i2c_ch = <2>;
+		};
+
+		flash {
+			product_name = <3>;
+			flash_first_gpio = <2>;
+			flash_second_gpio = <3>;
+		};
+
+		preprocessor {
+			product_name = <3>;
+			spi_channel = <1>;
+			i2c_addr = <0x7a>;
+			i2c_ch = <0>;
+			dma_ch = <2>;
+		};
+
+		ois {
+			product_name = <1>;
+			i2c_addr = <0x48>;
+			i2c_ch = <2>;
+		};
+	};
+};
+
+/*
+ * The companion chip's own I2C port (address 0x3d, 0x7a in the module
+ * nodes' 8-bit notation), bit-banged on gpc2-0 (SDA) and gpc2-1 (SCL), the
+ * pins of the camera firmware's I2C0, as in the stock device tree (node
+ * i2c@3d with "fimc-is-vision@3d"). Nothing else is on it; the front
+ * module's EEPROM is on hsi2c_11. The camera driver uses it while it loads
+ * the companion (calibration into the chip's RAM, signature and version
+ * reads) with the pins in "i2c_host", then hands them to the camera
+ * firmware ("i2c_fw"). Bus 8 as on the 5.10 port.
+ */
+/ {
+	i2c_companion: i2c-companion {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpc2 0 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpc2 1 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+		pinctrl-names = "default", "i2c_host", "i2c_fw";
+		pinctrl-0 = <&fimc_is_i2c0_off>;
+		pinctrl-1 = <&fimc_is_i2c0_host>;
+		pinctrl-2 = <&fimc_is_i2c0_fw>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		companion@3d {
+			compatible = "samsung,fimc_is_i2c0";
+			reg = <0x3d>;
+		};
+	};
+};
+
+/* Calibration memory (F-ROM) of the rear camera module */
+&spi_8 {
+	pinctrl-names = "default", "spi_out", "spi_fn";
+	pinctrl-0 = <&fimc_is_spi_pin0_out>;
+	pinctrl-1 = <&fimc_is_spi_pin0_out>;
+	pinctrl-2 = <&fimc_is_spi_pin0_fn>;
+	num-cs = <1>;
+	cs-gpios = <&gpc3 1 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	fimc_is_spi_0@0 {
+		compatible = "samsung,fimc_is_spi0";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+		pinctrl-names = "ssn_out", "ssn_fn", "ssn_inpd", "ssn_inpu";
+		pinctrl-0 = <&fimc_is_spi_ssn0_out>;
+		pinctrl-1 = <&fimc_is_spi_ssn0_fn>;
+		pinctrl-2 = <&fimc_is_spi_ssn0_inpd>;
+		pinctrl-3 = <&fimc_is_spi_ssn0_inpu>;
+		use_spi_pinctrl;
+
+		controller-data {
+			samsung,spi-feedback-delay = <1>;
+		};
+	};
+};
+
+/* Companion chip */
+&spi_9 {
+	pinctrl-names = "default", "spi_out", "spi_fn";
+	pinctrl-0 = <&fimc_is_spi_pin1_out>;
+	pinctrl-1 = <&fimc_is_spi_pin1_out>;
+	pinctrl-2 = <&fimc_is_spi_pin1_fn>;
+	num-cs = <1>;
+	cs-gpios = <&gpc3 5 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	fimc_is_spi_0@0 {
+		compatible = "samsung,fimc_is_spi1";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+		pinctrl-names = "ssn_out", "ssn_fn";
+		pinctrl-0 = <&fimc_is_comp_int_out &fimc_is_spi_ssn1_out>;
+		pinctrl-1 = <&fimc_is_comp_int_fn &fimc_is_spi_ssn1_fn>;
+		use_spi_pinctrl;
+
+		controller-data {
+			samsung,spi-feedback-delay = <0>;
+		};
+	};
+};
+
+/*
+ * OIS, autofocus and the calibration memory of the front camera module. As
+ * on stock the pins are inputs by default; the camera driver switches the
+ * bus on for the time it talks to one of the three.
+ */
+&hsi2c_11 {
+	pinctrl-names = "default", "on_i2c", "off_i2c";
+	pinctrl-0 = <&fimc_is_hsi2c_off &fimc_is_i2c2_off>;
+	pinctrl-1 = <&fimc_is_ois_hsi2c_on &fimc_is_i2c2_off>;
+	pinctrl-2 = <&fimc_is_hsi2c_off &fimc_is_i2c2_fw>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	ois@24 {
+		compatible = "rumba,ois";
+		reg = <0x24>;
+	};
+
+	af@c {
+		compatible = "samsung,af";
+		reg = <0x0c>;
+	};
+
+	front_eeprom@51 {
+		compatible = "samsung,front-eeprom-i2c";
+		reg = <0x51>;
+	};
+};
+
+&dsim {
+
+	reset-gpios = <&gpi2 0 GPIO_ACTIVE_HIGH>;
+	power-gpios = <&gpd0 4 GPIO_ACTIVE_HIGH>;
+	/* 0: S6E3HF4 (lcd_info2), 1: S6E3HA2/HA3 (lcd_info1) */
+	disp-type-gpios = <&gpi2 2 GPIO_ACTIVE_HIGH>;
+	vci-supply = <&max77838_ldo3>;		/* vdd_3p0_ddi */
+	vddi-supply = <&max77838_ldo1>;		/* vdd_1p8_ddi */
+	lcd_info1 = <&s6e3ha3_wqhd>;
+	lcd_info2 = <&s6e3hf4_wqhd>;
+	status = "okay";
+};
+
+&vpp0 {
+	status = "okay";
+};
+
+&vpp1 {
+	status = "okay";
+};
+
+&vpp2 {
+	status = "okay";
+};
+
+&vpp3 {
+	status = "okay";
+};
+
+/*
+ * MAX77838: panel supplies (ldo1, ldo3, buck; boot-on in the stock device
+ * tree) and the heart rate sensor supplies (ldo2, ldo4).  The panel runs from
+ * the boot loader's setup; same approach as for the S2MPB02 above.  The stock
+ * device tree fixes ldo1/ldo2 at 1.8 V, ldo3 at 3.0 V, ldo4 at 3.3 V and the
+ * buck at 1.6 V.
+ */
+&hsi2c_10 {
+	status = "okay";
+
+	pmic@60 {
+		compatible = "maxim,max77838";
+		reg = <0x60>;
+		hero2,keep-boot-state;
+
+		regulators {
+			max77838_ldo1: ldo1 {
+				regulator-name = "vdd_1p8_ddi";
+			};
+
+			max77838_ldo2: ldo2 {
+				regulator-name = "HRM_1.8V_AP";
+			};
+
+			max77838_ldo3: ldo3 {
+				regulator-name = "vdd_3p0_ddi";
+			};
+
+			max77838_ldo4: ldo4 {
+				regulator-name = "HRM_3.3V_AP";
+			};
+
+			max77838_buck: buck {
+				regulator-name = "vdd_1p6_ddr";
+			};
+		};
+	};
+};
+
+/*
+ * NFC controller: Samsung S3NRN81 going by the firmware name of the stock
+ * ROM, a successor of the S3FWRN5 at the same address, driven by the same
+ * Samsung driver (sec_nfc) and NCI HAL.  Bus, address and the four lines are
+ * those of the stock device tree's "sec-nfc" node.
+ *
+ * The chip is held in power-down (NFC_EN high) from probe until user space
+ * brings the NFC device up; nothing is sent to it before that.
+ *
+ * Its 26 MHz reference comes from the SoC and is requested by the chip on
+ * GPA2[7]; the driver switches the clock as Samsung's does.
+ *
+ * Supply: VDD_NFC_1P8 (LDO37) is on from the boot loader and always-on
+ * above, where Samsung's driver enables it at probe and leaves it on.
+ *
+ * The stock kernel runs this bus at 400 kHz (its default); this is the
+ * mainline default of 100 kHz until the bus has been seen working.
+ */
+&hsi2c_5 {
+	status = "okay";
+
+	nfc@27 {
+		compatible = "samsung,s3fwrn5-i2c";
+		reg = <0x27>;
+		interrupts-extended = <&gpa1 2 IRQ_TYPE_EDGE_RISING>;
+		/* The driver writes line levels: 1 on "en" is power-down */
+		en-gpios = <&gpi2 7 GPIO_ACTIVE_HIGH>;
+		wake-gpios = <&gpe7 0 GPIO_ACTIVE_HIGH>;
+		clocks = <&pmu_system_controller 1>;
+		clk-req-gpios = <&gpa2 7 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&nfc_en &nfc_firm>;
+		pinctrl-names = "default";
+	};
+};
+
+/*
+ * Touchscreen.  LDO32 and LDO33 are on from the boot loader and always-on
+ * above; the driver takes references and sets no voltage.  The stock device
+ * tree also lists an STM controller at 0x49 for other panels and tells the
+ * two apart by gpe7-1; this unit answers at 0x48.
+ */
+&hsi2c_7 {
+	status = "okay";
+
+	touchscreen@48 {
+		compatible = "samsung,sec-ts";
+		reg = <0x48>;
+		interrupts-extended = <&gpa1 0 IRQ_TYPE_LEVEL_LOW>;
+		vdd-supply = <&s2mps16_ldo32>;
+		avdd-supply = <&s2mps16_ldo33>;
+		pinctrl-0 = <&tsp_irq>;
+		pinctrl-names = "default";
+		/* the controller's own units, stock "sec,max_coords" */
+		touchscreen-size-x = <4096>;
+		touchscreen-size-y = <4096>;
+	};
+};
+
+/*
+ * CPU frequency scaling: BUCK2 (Mongoose) and BUCK3 (Cortex-A53) follow the
+ * factory table the boot loader hands over (ECT, this chip's ASV group).
+ * Verified in round 25; the user chose the 2288 / 1586 MHz limits.
+ */
+&s2mps16_buck2 {
+	regulator-min-microvolt = <650000>;
+	regulator-max-microvolt = <1150000>;
+	regulator-ramp-delay = <6000>;
+};
+
+&s2mps16_buck3 {
+	regulator-min-microvolt = <600000>;
+	regulator-max-microvolt = <1150000>;
+	regulator-ramp-delay = <6000>;
+};
+
+&cpufreq {
+	vdd-mngs-supply = <&s2mps16_buck2>;
+	vdd-apollo-supply = <&s2mps16_buck3>;
+	status = "okay";
+};
+/* ===== END: CPU RAIL CONSTRAINTS FOR CPUFREQ ============================ */

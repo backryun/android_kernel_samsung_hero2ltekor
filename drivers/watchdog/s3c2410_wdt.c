@@ -137,6 +137,7 @@
 #define QUIRK_HAS_PMU_CNT_EN			BIT(4)
 #define QUIRK_HAS_DBGACK_BIT			BIT(5)
 #define QUIRK_HAS_32BIT_CNT			BIT(6)
+#define QUIRK_PM_KEEP_AUTO_DISABLE_OFF		BIT(7)
 
 /* These quirks require that we have a PMU register map */
 #define QUIRKS_HAVE_PMUREG \
@@ -245,6 +246,22 @@ static const struct s3c2410_wdt_variant drv_data_exynos7 = {
 	.rst_stat_bit = 23,	/* A57 WDTRESET */
 	.quirks = QUIRK_HAS_WTCLRINT_REG | QUIRK_HAS_PMU_MASK_RESET | \
 		  QUIRK_HAS_PMU_RST_STAT | QUIRK_HAS_PMU_AUTO_DISABLE,
+};
+
+/*
+ * Exynos 8890: PMU registers as on the Exynos 7. Bit 24 belongs to the
+ * watchdog of the Cortex-A53 ("Apollo") cluster, the only one Samsung's
+ * kernel for this SoC uses.
+ */
+static const struct s3c2410_wdt_variant drv_data_exynos8890 = {
+	.disable_reg = EXYNOS5_WDT_DISABLE_REG_OFFSET,
+	.mask_reset_reg = EXYNOS5_WDT_MASK_RESET_REG_OFFSET,
+	.mask_bit = 24,
+	.rst_stat_reg = EXYNOS5_RST_STAT_REG_OFFSET,
+	.rst_stat_bit = 24,	/* A53 WDTRESET */
+	.quirks = QUIRK_HAS_WTCLRINT_REG | QUIRK_HAS_PMU_MASK_RESET | \
+		  QUIRK_HAS_PMU_RST_STAT | QUIRK_HAS_PMU_AUTO_DISABLE | \
+		  QUIRK_PM_KEEP_AUTO_DISABLE_OFF,
 };
 
 static const struct s3c2410_wdt_variant drv_data_exynos850_cl0 = {
@@ -390,6 +407,8 @@ static const struct of_device_id s3c2410_wdt_match[] = {
 	  .data = &drv_data_exynos7 },
 	{ .compatible = "samsung,exynos850-wdt",
 	  .data = &drv_data_exynos850_cl0 },
+	{ .compatible = "samsung,exynos8890-wdt",
+	  .data = &drv_data_exynos8890 },
 	{ .compatible = "samsung,exynos990-wdt",
 	  .data = &drv_data_exynos990_cl0 },
 	{ .compatible = "samsung,exynosautov9-wdt",
@@ -851,6 +870,8 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 	watchdog_set_restart_priority(&wdt->wdt_device, 128);
 
 	wdt->wdt_device.bootstatus = s3c2410wdt_get_bootstatus(wdt);
+	if (wdt->wdt_device.bootstatus & WDIOF_CARDRESET)
+		dev_info(dev, "the reset before this boot was a watchdog reset\n");
 	wdt->wdt_device.parent = dev;
 
 	s3c2410wdt_mask_dbgack(wdt);
@@ -867,6 +888,10 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 		s3c2410wdt_start(&wdt->wdt_device);
 		set_bit(WDOG_HW_RUNNING, &wdt->wdt_device.status);
 	} else {
+		wtcon = readl(wdt->reg_base + S3C2410_WTCON);
+		if (wtcon & S3C2410_WTCON_ENABLE)
+			dev_info(dev, "left running by the boot loader (wtcon %08x), stopping it\n",
+				 wtcon);
 		s3c2410wdt_stop(&wdt->wdt_device);
 	}
 
@@ -913,6 +938,19 @@ static int s3c2410wdt_suspend(struct device *dev)
 	wdt->wtcon_save = readl(wdt->reg_base + S3C2410_WTCON);
 	wdt->wtdat_save = readl(wdt->reg_base + S3C2410_WTDAT);
 
+	if (wdt->drv_data->quirks & QUIRK_PM_KEEP_AUTO_DISABLE_OFF) {
+		/*
+		 * Samsung's order for this SoC: stop the timer, then mask
+		 * its reset request, and leave the automatic disable alone.
+		 * With that bit set the timer came back from suspend to idle
+		 * with its reset values (running, about one second, reset
+		 * enabled), did not take the values written back, and reset
+		 * the SoC as soon as the request was unmasked.
+		 */
+		s3c2410wdt_stop(&wdt->wdt_device);
+		return s3c2410wdt_mask_wdt_reset(wdt, true);
+	}
+
 	ret = s3c2410wdt_enable(wdt, false);
 	if (ret < 0)
 		return ret;
@@ -926,19 +964,40 @@ static int s3c2410wdt_suspend(struct device *dev)
 static int s3c2410wdt_resume(struct device *dev)
 {
 	int ret;
+	u32 wtcon;
 	struct s3c2410_wdt *wdt = dev_get_drvdata(dev);
+
+	if (wdt->drv_data->quirks & QUIRK_PM_KEEP_AUTO_DISABLE_OFF) {
+		/* The timer must take what is written below. */
+		ret = s3c2410wdt_disable_wdt_reset(wdt, false);
+		if (ret < 0)
+			return ret;
+		s3c2410wdt_stop(&wdt->wdt_device);
+	}
 
 	/* Restore watchdog state. */
 	writel(wdt->wtdat_save, wdt->reg_base + S3C2410_WTDAT);
 	writel(wdt->wtdat_save, wdt->reg_base + S3C2410_WTCNT);/* Reset count */
 	writel(wdt->wtcon_save, wdt->reg_base + S3C2410_WTCON);
 
-	ret = s3c2410wdt_enable(wdt, true);
+	if (wdt->drv_data->quirks & QUIRK_PM_KEEP_AUTO_DISABLE_OFF) {
+		wtcon = readl(wdt->reg_base + S3C2410_WTCON);
+		if ((wtcon ^ wdt->wtcon_save) & S3C2410_WTCON_ENABLE) {
+			/* Better no watchdog reset than a wrong one. */
+			dev_err(dev, "WTCON reads %08x after writing %08x, reset request stays masked\n",
+				wtcon, (u32)wdt->wtcon_save);
+			return 0;
+		}
+		ret = s3c2410wdt_mask_wdt_reset(wdt, false);
+	} else {
+		ret = s3c2410wdt_enable(wdt, true);
+	}
 	if (ret < 0)
 		return ret;
 
-	dev_info(dev, "watchdog %sabled\n",
-		(wdt->wtcon_save & S3C2410_WTCON_ENABLE) ? "en" : "dis");
+	dev_info(dev, "watchdog %sabled, WTCON %08x\n",
+		 (wdt->wtcon_save & S3C2410_WTCON_ENABLE) ? "en" : "dis",
+		 readl(wdt->reg_base + S3C2410_WTCON));
 
 	return 0;
 }

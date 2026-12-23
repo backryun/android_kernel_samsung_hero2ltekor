@@ -184,6 +184,13 @@ config DVB_CORE
 	  Enables the DVB API, used by Digital TV devices. Supports several
 	  standards, including DVB, ATSC, ISDB and CMDB.
 
+config MEDIA_M2M1SHOT
+	tristate "Non-streaming m2m media processing (m2m1shot) API"
+	depends on DMA_SHARED_BUFFER
+	help
+	  Enables support for non-steaming m2m media processing API for some
+	  device drivers like JPEG codec.
+
 endmenu # Media core support
 
 #

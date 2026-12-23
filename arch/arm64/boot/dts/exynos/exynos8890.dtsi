@@ -1,0 +1,2929 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Samsung Exynos 8890 SoC device tree source
+ *
+ * Copyright (c) 2025 Ivaylo Ivanov <ivo.ivanov.ivanov1@gmail.com>
+ */
+
+#include <dt-bindings/thermal/thermal.h>
+#include <dt-bindings/clock/samsung,exynos8890-cmu.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
+/ {
+	compatible = "samsung,exynos8890";
+	#address-cells = <2>;
+	#size-cells = <1>;
+
+	interrupt-parent = <&gic>;
+
+	aliases {
+		pinctrl0 = &pinctrl_alive;
+		pinctrl1 = &pinctrl_aud;
+		pinctrl2 = &pinctrl_ccore;
+		pinctrl3 = &pinctrl_fp;
+		pinctrl4 = &pinctrl_ese;
+		pinctrl5 = &pinctrl_fsys0;
+		pinctrl6 = &pinctrl_fsys1;
+		pinctrl7 = &pinctrl_nfc;
+		pinctrl8 = &pinctrl_peric0;
+		pinctrl9 = &pinctrl_peric1;
+		pinctrl10 = &pinctrl_touch;
+		decon0 = &decon_f;
+		dsim0 = &dsim;
+		vpp0 = &vpp0;
+		vpp1 = &vpp1;
+		vpp2 = &vpp2;
+		vpp3 = &vpp3;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu-map {
+			cluster0 {
+				core0 {
+					cpu = <&cpu0>;
+				};
+				core1 {
+					cpu = <&cpu1>;
+				};
+				core2 {
+					cpu = <&cpu2>;
+				};
+				core3 {
+					cpu = <&cpu3>;
+				};
+			};
+
+			cluster1 {
+				core0 {
+					cpu = <&cpu4>;
+				};
+				core1 {
+					cpu = <&cpu5>;
+				};
+				core2 {
+					cpu = <&cpu6>;
+				};
+				core3 {
+					cpu = <&cpu7>;
+				};
+			};
+		};
+
+		/*
+		 * One state per cluster, as in Samsung's device tree
+		 * (cpu-sleep-boot for the Cortex-A53 cores, cpu-sleep-nonboot
+		 * for the Mongoose cores): PSCI CPU_SUSPEND, power state type
+		 * "power down", affinity level 0, id 0.  The core loses its
+		 * state and its architected timer stops.  Cluster power-down
+		 * and the system idle modes are not described here on purpose.
+		 * The PMU side is drivers/soc/samsung/exynos8890-cpupm.c.
+		 */
+		idle-states {
+			entry-method = "psci";
+
+			cpu_sleep_apollo: cpu-sleep-apollo {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x0010000>;
+				local-timer-stop;
+				entry-latency-us = <35>;
+				exit-latency-us = <90>;
+				min-residency-us = <750>;
+			};
+
+			cpu_sleep_mngs: cpu-sleep-mngs {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x0010000>;
+				local-timer-stop;
+				entry-latency-us = <30>;
+				exit-latency-us = <75>;
+				min-residency-us = <2000>;
+			};
+		};
+
+		/*
+		 * The Mongoose M1 cores (cpu4-7) raise TLB conflict aborts on
+		 * valid mappings; the kernel needs ARM64_TLB_CONFLICT_RETRY.
+		 */
+
+		cpu0: cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x100>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep_apollo>;
+			#cooling-cells = <2>;
+		};
+
+		cpu1: cpu@101 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x101>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep_apollo>;
+			#cooling-cells = <2>;
+		};
+
+		cpu2: cpu@102 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x102>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep_apollo>;
+			#cooling-cells = <2>;
+		};
+
+		cpu3: cpu@103 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x103>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep_apollo>;
+			#cooling-cells = <2>;
+		};
+
+		cpu4: cpu@0 {
+			device_type = "cpu";
+			compatible = "samsung,mongoose-m1";
+			reg = <0x0>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep_mngs>;
+			#cooling-cells = <2>;
+		};
+
+		cpu5: cpu@1 {
+			device_type = "cpu";
+			compatible = "samsung,mongoose-m1";
+			reg = <0x1>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep_mngs>;
+			#cooling-cells = <2>;
+		};
+
+		cpu6: cpu@2 {
+			device_type = "cpu";
+			compatible = "samsung,mongoose-m1";
+			reg = <0x2>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep_mngs>;
+			#cooling-cells = <2>;
+		};
+
+		cpu7: cpu@3 {
+			device_type = "cpu";
+			compatible = "samsung,mongoose-m1";
+			reg = <0x3>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep_mngs>;
+			#cooling-cells = <2>;
+		};
+	};
+
+	oscclk: osc-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-output-names = "oscclk";
+	};
+
+	pmu-a53 {
+		compatible = "arm,cortex-a53-pmu";
+		interrupts = <GIC_SPI 25 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 26 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-affinity = <&cpu0>,
+				     <&cpu1>,
+				     <&cpu2>,
+				     <&cpu3>;
+	};
+
+	psci {
+		compatible = "arm,psci";
+		cpu_off = <0x84000002>;
+		cpu_on = <0xc4000003>;
+		cpu_suspend = <0xc4000001>;
+		method = "smc";
+	};
+
+	soc: soc@0 {
+		compatible = "simple-bus";
+		ranges = <0x0 0x0 0x0 0x20000000>;
+
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		chipid@10000000 {
+			compatible = "samsung,exynos8890-chipid",
+				     "samsung,exynos4210-chipid";
+			reg = <0x10000000 0x100>;
+		};
+
+		/*
+		 * Watchdog of the Cortex-A53 cluster, the one Samsung's kernel
+		 * uses. The Mongoose cluster has one of its own (clock
+		 * CLK_GOUT_PERIS_PCLK_WDT_MNGS); where it sits is not known.
+		 */
+		watchdog: watchdog@10020000 {
+			compatible = "samsung,exynos8890-wdt";
+			reg = <0x10020000 0x100>;
+			interrupts = <GIC_SPI 80 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_peris CLK_GOUT_PERIS_PCLK_WDT_APOLLO>;
+			clock-names = "watchdog";
+			samsung,syscon-phandle = <&pmu_system_controller>;
+			timeout-sec = <30>;
+			status = "disabled";
+		};
+
+		cmu_peris: clock-controller@10040000 {
+			compatible = "samsung,exynos8890-cmu-peris";
+			reg = <0x10040000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_PERIS_66>;
+			clock-names = "oscclk", "peris";
+		};
+
+		tmu_mngs: tmu@10060000 {
+			compatible = "samsung,exynos8890-tmu";
+			reg = <0x10060000 0x200>;
+			interrupts = <GIC_SPI 77 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_peris CLK_GOUT_PERIS_PCLK_SFR_APBIF_TMU>,
+				 <&cmu_peris CLK_GOUT_PERIS_SCLK_TMU>;
+			clock-names = "tmu_apbif", "tmu_sclk";
+			#thermal-sensor-cells = <0>;
+			samsung,syscon-phandle = <&pmu_system_controller>;
+			status = "disabled";
+		};
+
+		tmu_apollo: tmu@10064000 {
+			compatible = "samsung,exynos8890-tmu";
+			reg = <0x10064000 0x200>;
+			interrupts = <GIC_SPI 75 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_peris CLK_GOUT_PERIS_PCLK_SFR_APBIF_TMU>,
+				 <&cmu_peris CLK_GOUT_PERIS_SCLK_TMU>;
+			clock-names = "tmu_apbif", "tmu_sclk";
+			#thermal-sensor-cells = <0>;
+			samsung,syscon-phandle = <&pmu_system_controller>;
+			status = "disabled";
+		};
+
+		tmu_gpu: tmu@10068000 {
+			compatible = "samsung,exynos8890-tmu";
+			reg = <0x10068000 0x200>;
+			interrupts = <GIC_SPI 78 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_peris CLK_GOUT_PERIS_PCLK_SFR_APBIF_TMU>,
+				 <&cmu_peris CLK_GOUT_PERIS_SCLK_TMU>;
+			clock-names = "tmu_apbif", "tmu_sclk";
+			#thermal-sensor-cells = <0>;
+			samsung,syscon-phandle = <&pmu_system_controller>;
+			samsung,check-valid;
+			status = "disabled";
+		};
+
+		tmu_isp: tmu@1006c000 {
+			compatible = "samsung,exynos8890-tmu";
+			reg = <0x1006c000 0x200>;
+			interrupts = <GIC_SPI 76 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_peris CLK_GOUT_PERIS_PCLK_SFR_APBIF_TMU>,
+				 <&cmu_peris CLK_GOUT_PERIS_SCLK_TMU>;
+			clock-names = "tmu_apbif", "tmu_sclk";
+			#thermal-sensor-cells = <0>;
+			samsung,check-valid;
+			/* no hardware trip for this sensor in Samsung's kernel */
+			samsung,no-hw-trip;
+			status = "disabled";
+		};
+
+		mct: mct@101c0000 {
+			compatible = "samsung,exynos8890-mct",
+				     "samsung,exynos4210-mct";
+			reg = <0x101c0000 0x800>;
+
+			clocks = <&oscclk>, <&cmu_peris CLK_GOUT_PERIS_PCLK_MCT>;
+			clock-names = "fin_pll", "mct";
+
+			interrupts = <GIC_SPI 81 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 82 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 83 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 84 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 85 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 86 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 87 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 88 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 89 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 90 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 91 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 92 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		/* SCI command token while CAM0 is on (stock bus QoS) */
+		bts@10500000 {
+			compatible = "samsung,exynos8890-bts-cam0";
+			reg = <0x10500000 0x1000>;
+			power-domains = <&pd_cam0>;
+		};
+
+		hsi2c_15: i2c@10550000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x10550000 0x1000>;
+
+			clocks = <&cmu_ccore CLK_GOUT_CCORE_PCLK_HSI2C>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 340 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c15_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		cmu_top: clock-controller@10570000 {
+			compatible = "samsung,exynos8890-cmu-top";
+			reg = <0x10570000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>;
+			clock-names = "oscclk";
+		};
+
+		pinctrl_alive: pinctrl@10580000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x10580000 0x1000>;
+			clocks = <&cmu_ccore CLK_GOUT_CCORE_PCLK_GPIO_APBIF_ALIVE>;
+			clock-names = "pclk";
+
+			wakeup-interrupt-controller {
+				compatible = "samsung,exynos8890-wakeup-eint",
+					     "samsung,exynos7-wakeup-eint";
+				interrupt-parent = <&gic>;
+				interrupts = <GIC_SPI 16 IRQ_TYPE_LEVEL_HIGH>;
+			};
+		};
+
+		pinctrl_ccore: pinctrl@105a0000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x105a0000 0x1000>;
+			interrupts = <GIC_SPI 383 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_ccore CLK_GOUT_CCORE_PCLK_GPIO_CCORE>;
+			clock-names = "pclk";
+		};
+
+		cmu_ccore: clock-controller@105b0000 {
+			compatible = "samsung,exynos8890-cmu-ccore";
+			reg = <0x105b0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CCORE_800>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CCORE_264>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CCORE_G3D_800>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CCORE_528>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CCORE_132>,
+				 <&cmu_top CLK_GOUT_TOP_PCLK_CCORE_66>;
+			clock-names = "oscclk", "800", "264", "g3d", "528",
+				      "132", "66";
+		};
+
+		pmu_system_controller: system-controller@105c0000 {
+			compatible = "samsung,exynos8890-pmu",
+				     "samsung,exynos7-pmu", "syscon";
+			reg = <0x105c0000 0x10000>;
+			/*
+			 * CLKOUT (XCLKOUT pin): input 31 of its mux is the
+			 * 26 MHz oscillator, the only one Samsung's kernel
+			 * uses.
+			 */
+			#clock-cells = <1>;
+			clocks = <&oscclk>;
+			clock-names = "clkout31";
+
+			poweroff: syscon-poweroff {
+				compatible = "syscon-poweroff";
+				offset = <0x330c>; /* PS_HOLD_CONTROL */
+				mask = <0x100>;
+				value = <0x0>;
+			};
+
+			reboot: syscon-reboot {
+				compatible = "syscon-reboot";
+				offset = <0x400>; /* SWRESET */
+				mask = <0x1>;
+				value = <0x1>;
+			};
+
+			reboot-mode {
+				compatible = "syscon-reboot-mode";
+				offset = <0x80c>; /* INFORM3, read by the bootloader */
+				mode-normal = <0x12345670>;
+				mode-download = <0x12345671>;
+				mode-recovery = <0x12345674>;
+			};
+
+			/*
+			 * MIPI D-PHYs: isolation in this block, reset in the
+			 * system register of the block using the PHY. DSIM0
+			 * and CSIS0 are the two halves of one PHY (M4S4).
+			 */
+			mipi_phy: mipi-phy {
+				compatible = "samsung,exynos8890-mipi-video-phy";
+				#phy-cells = <1>;
+				samsung,cam0-sysreg = <&syscon_cam0>;
+				samsung,cam1-sysreg = <&syscon_cam1>;
+				samsung,disp-sysreg = <&syscon_disp0>;
+			};
+		};
+
+		/*
+		 * Power domains. The driver only reads STATUS at probe; a
+		 * domain found running is registered as always-on, so the
+		 * frame buffer (DISP0), USB and UFS (FSYS0) stay as the boot
+		 * loader left them. No device is attached to any of them yet.
+		 * Parents as in the vendor device tree, which has no nodes
+		 * for FSYS0 and FSYS1.
+		 */
+		pd_cam0: power-domain@105c4020 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c4020 0x20>;
+			#power-domain-cells = <0>;
+			label = "CAM0";
+			power-domains = <&pd_cam1>;
+		};
+
+		pd_mscl: power-domain@105c4040 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c4040 0x20>;
+			#power-domain-cells = <0>;
+			label = "MSCL";
+		};
+
+		pd_g3d: power-domain@105c4060 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c4060 0x20>;
+			#power-domain-cells = <0>;
+			label = "G3D";
+		};
+
+		pd_disp0: power-domain@105c4080 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c4080 0x20>;
+			#power-domain-cells = <0>;
+			label = "DISP0";
+		};
+
+		pd_cam1: power-domain@105c40a0 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c40a0 0x20>;
+			#power-domain-cells = <0>;
+			label = "CAM1";
+		};
+
+		pd_aud: power-domain@105c40c0 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c40c0 0x20>;
+			#power-domain-cells = <0>;
+			label = "AUD";
+		};
+
+		pd_fsys0: power-domain@105c40e0 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c40e0 0x20>;
+			#power-domain-cells = <0>;
+			label = "FSYS0";
+		};
+
+		pd_isp0: power-domain@105c4140 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c4140 0x20>;
+			#power-domain-cells = <0>;
+			label = "ISP0";
+			power-domains = <&pd_isp1>;
+		};
+
+		pd_isp1: power-domain@105c4160 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c4160 0x20>;
+			#power-domain-cells = <0>;
+			label = "ISP1";
+			power-domains = <&pd_cam0>;
+		};
+
+		pd_mfc: power-domain@105c4180 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c4180 0x20>;
+			#power-domain-cells = <0>;
+			label = "MFC";
+		};
+
+		pd_disp1: power-domain@105c41a0 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c41a0 0x20>;
+			#power-domain-cells = <0>;
+			label = "DISP1";
+			power-domains = <&pd_disp0>;
+		};
+
+		pd_fsys1: power-domain@105c41c0 {
+			compatible = "samsung,exynos8890-pd";
+			reg = <0x105c41c0 0x20>;
+			#power-domain-cells = <0>;
+			label = "FSYS1";
+		};
+
+		/*
+		 * QoS blocks of the bus ports (stock BTS) and the two CCORE
+		 * TREX blocks, in the BUS0, BUS1 and CCORE blocks.
+		 */
+		bts@10680000 {
+			compatible = "samsung,exynos8890-bts";
+			reg = <0x10680000 0x4000>,
+			      <0x10690000 0x4000>,
+			      <0x10704000 0x1000>,
+			      <0x10714000 0x1000>,
+			      <0x10730000 0x4000>,
+			      <0x11d00000 0x4000>,
+			      <0x11d10000 0x4000>,
+			      <0x11d20000 0x4000>,
+			      <0x11d30000 0x4000>,
+			      <0x11d40000 0x4000>,
+			      <0x11f00000 0x4000>,
+			      <0x11f10000 0x4000>,
+			      <0x11f20000 0x4000>,
+			      <0x11f30000 0x4000>,
+			      <0x11f40000 0x4000>,
+			      <0x11f50000 0x4000>,
+			      <0x11f60000 0x4000>,
+			      <0x11f70000 0x4000>;
+			reg-names = "g3d0", "g3d1", "trex-ccore0", "trex-ccore1",
+				    "cp", "fsys0", "mscl0", "mscl1", "mfc0", "mfc1",
+				    "fsys1", "cam1", "isp0", "disp0-0", "disp0-1",
+				    "disp1-0", "disp1-1", "cam0";
+		};
+
+		cmu_mif0: clock-controller@10850000 {
+			compatible = "samsung,exynos8890-cmu-mif0";
+			reg = <0x10850000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_MIF>;
+			clock-names = "oscclk", "bus";
+		};
+
+		cmu_mif1: clock-controller@10950000 {
+			compatible = "samsung,exynos8890-cmu-mif1";
+			reg = <0x10950000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_MIF>;
+			clock-names = "oscclk", "bus";
+		};
+
+		cmu_mif2: clock-controller@10a50000 {
+			compatible = "samsung,exynos8890-cmu-mif2";
+			reg = <0x10a50000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_MIF>;
+			clock-names = "oscclk", "bus";
+		};
+
+		cmu_mif3: clock-controller@10b50000 {
+			compatible = "samsung,exynos8890-cmu-mif3";
+			reg = <0x10b50000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_MIF>;
+			clock-names = "oscclk", "bus";
+		};
+
+		pinctrl_fsys0: pinctrl@10e60000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x10e60000 0x1000>;
+			clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_PCLK_GPIO_FSYS0>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 212 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		cmu_fsys0: clock-controller@10e90000 {
+			compatible = "samsung,exynos8890-cmu-fsys0";
+			reg = <0x10e90000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_FSYS0_200>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_FSYS0_USBDRD30>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_FSYS0_MMC0>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_FSYS0_UFSUNIPRO20>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_FSYS0_PHY_24M>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_FSYS0_UFSUNIPRO_CFG>;
+			clock-names = "oscclk", "200", "usb", "mmc", "unipro20",
+				      "24m", "unipro_cfg";
+		};
+
+		gic: interrupt-controller@11001000 {
+			compatible = "arm,gic-400";
+			reg = <0x11001000 0x1000>,
+			      <0x11002000 0x1000>,
+			      <0x11004000 0x2000>,
+			      <0x11006000 0x2000>;
+			#interrupt-cells = <3>;
+			interrupt-controller;
+			interrupts = <GIC_PPI 9 (GIC_CPU_MASK_SIMPLE(8) |
+						 IRQ_TYPE_LEVEL_HIGH)>;
+			#address-cells = <0>;
+			#size-cells = <1>;
+		};
+
+		cmu_imem: clock-controller@11060000 {
+			compatible = "samsung,exynos8890-cmu-imem";
+			reg = <0x11060000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_IMEM_266>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_IMEM_200>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_IMEM_100>;
+			clock-names = "oscclk", "266", "200", "100";
+		};
+
+		/*
+		 * Audio block.  The clocks are those Samsung's kernel keeps
+		 * running whenever the block is in use (its clock group
+		 * "gate_aud_common") and the two serial clock gates of the
+		 * I2S controller; the LPASS driver holds them all.  The boot
+		 * loader's AUD PLL setting (491.52 MHz) is left as it is:
+		 * with the codec providing the I2S clocks only the bus
+		 * clock derived from it matters.
+		 *
+		 * The DMA controller reaches memory through the audio
+		 * sysmmu (sysmmu_aud), as in Samsung's kernel.
+		 */
+		lpass: audio-subsystem@11400000 {
+			compatible = "samsung,exynos8890-lpass";
+			reg = <0x11400000 0x100>, <0x11500000 0x100>;
+			clocks = <&cmu_aud CLK_GOUT_AUD_PCLK_SFR0>,
+				 <&cmu_aud CLK_GOUT_AUD_PCLK_SFR1>,
+				 <&cmu_aud CLK_GOUT_AUD_SCLK_CA5>,
+				 <&cmu_aud CLK_GOUT_AUD_ACLK_DMAC>,
+				 <&cmu_aud CLK_GOUT_AUD_ACLK_SRAMC>,
+				 <&cmu_aud CLK_GOUT_AUD_ACLK_SMMU>,
+				 <&cmu_aud CLK_GOUT_AUD_PCLK_SMMU>,
+				 <&cmu_aud CLK_GOUT_AUD_ACLK_INTR>,
+				 <&cmu_aud CLK_GOUT_AUD_PCLK_TIMER>,
+				 <&cmu_aud CLK_GOUT_AUD_PCLK_DBG>,
+				 <&cmu_aud CLK_GOUT_AUD_ACLK_ATCLK_AUD>,
+				 <&cmu_aud CLK_GOUT_AUD_SCLK_I2S>,
+				 <&cmu_aud CLK_GOUT_AUD_SCLK_I2S_BCLK>;
+			clock-names = "sfr0_ctrl", "sfr1", "ca5", "dmac",
+				      "sramc", "smmu_aclk", "smmu_pclk",
+				      "intr", "timer", "dbg", "atclk",
+				      "i2s_sclk", "i2s_bclk";
+			power-domains = <&pd_aud>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+			status = "disabled";
+
+			adma: dma-controller@11420000 {
+				compatible = "arm,pl330", "arm,primecell";
+				reg = <0x11420000 0x1000>;
+				interrupts = <GIC_SPI 66 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&cmu_aud CLK_GOUT_AUD_ACLK_DMAC>;
+				clock-names = "apb_pclk";
+				arm,primecell-periphid = <0x00341330>;
+				iommus = <&sysmmu_aud>;
+				#dma-cells = <1>;
+			};
+
+			i2s0: i2s@11440000 {
+				compatible = "samsung,exynos8890-i2s";
+				reg = <0x11440000 0x100>;
+				interrupts = <GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH>;
+				dmas = <&adma 0>, <&adma 2>, <&adma 1>;
+				dma-names = "tx", "rx", "tx-sec";
+				clocks = <&cmu_aud CLK_GOUT_AUD_PCLK_I2S>,
+					 <&cmu_aud CLK_GOUT_AUD_SCLK_I2S>,
+					 <&cmu_aud CLK_GOUT_AUD_SCLK_I2S_BCLK>;
+				clock-names = "iis", "i2s_opclk0",
+					      "i2s_opclk1";
+				pinctrl-0 = <&i2s0_bus>;
+				pinctrl-names = "default";
+				#sound-dai-cells = <1>;
+				status = "disabled";
+			};
+		};
+
+		pinctrl_aud: pinctrl@114b0000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x114b0000 0x1000>;
+			clocks = <&cmu_aud CLK_GOUT_AUD_PCLK_GPIO_AUD>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		cmu_aud: clock-controller@114c0000 {
+			compatible = "samsung,exynos8890-cmu-aud";
+			reg = <0x114c0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_FOUT_AUD_PLL>;
+			clock-names = "oscclk", "pll";
+		};
+
+		cmu_mngs: clock-controller@11800000 {
+			compatible = "samsung,exynos8890-cmu-mngs";
+			reg = <0x11800000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_MNGS>;
+			clock-names = "oscclk", "bus";
+		};
+
+		/*
+		 * CPU frequency scaling (drivers/cpufreq/exynos8890-cpufreq.c).
+		 * The registers are the memory timing controls of the two
+		 * clusters in SYSREG_MNGS and SYSREG_APOLLO; the clock
+		 * controllers are reached through the phandles.  Disabled:
+		 * a board enables it together with the CPU rails.
+		 */
+		cpufreq: cpufreq@11850314 {
+			compatible = "samsung,exynos8890-cpufreq";
+			reg = <0x11850314 0x4>,
+			      <0x11851040 0x4>,
+			      <0x11940320 0x4>;
+			reg-names = "mngs-ema", "mngs-assist", "apollo-ema";
+			samsung,cmu-top = <&cmu_top>;
+			samsung,cmu-mngs = <&cmu_mngs>;
+			samsung,cmu-apollo = <&cmu_apollo>;
+			status = "disabled";
+		};
+
+		cmu_apollo: clock-controller@11900000 {
+			compatible = "samsung,exynos8890-cmu-apollo";
+			reg = <0x11900000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_APOLLO>;
+			clock-names = "oscclk", "bus";
+		};
+
+		cmu_bus0: clock-controller@13400000 {
+			compatible = "samsung,exynos8890-cmu-bus0";
+			reg = <0x13400000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_BUS0_528>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_BUS0_200>,
+				 <&cmu_top CLK_GOUT_TOP_PCLK_BUS0_132>;
+			clock-names = "oscclk", "528", "200", "132";
+		};
+
+		cmu_peric0: clock-controller@13610000 {
+			compatible = "samsung,exynos8890-cmu-peric0";
+			reg = <0x13610000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_PERIC0_66>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC0_UART0>;
+			clock-names = "oscclk", "66", "uart0";
+		};
+
+		adc: adc@13620000 {
+			compatible = "samsung,exynos8890-adc";
+			reg = <0x13620000 0x100>;
+			interrupts = <GIC_SPI 423 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_ADCIF>;
+			clock-names = "adc";
+			#io-channel-cells = <1>;
+			status = "disabled";
+		};
+
+		serial_0: serial@13630000 {
+			compatible = "samsung,exynos8890-uart",
+				     "samsung,exynos8895-uart";
+			reg = <0x13630000 0x100>;
+
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_UART0>,
+				 <&cmu_peric0 CLK_GOUT_PERIC0_SCLK_UART0>;
+			clock-names = "uart", "clk_uart_baud0";
+
+			interrupts = <GIC_SPI 429 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&uart0_bus>;
+			pinctrl-names = "default";
+
+			samsung,uart-fifosize = <256>;
+
+			status = "disabled";
+		};
+
+		hsi2c_0: i2c@13640000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x13640000 0x1000>;
+
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_HSI2C0>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 416 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c0_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_1: i2c@13650000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x13650000 0x1000>;
+
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_HSI2C1>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 417 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c1_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_4: i2c@13660000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x13660000 0x1000>;
+
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_HSI2C4>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 418 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c4_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_5: i2c@13670000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x13670000 0x1000>;
+
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_HSI2C5>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 419 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c5_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_9: i2c@13680000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x13680000 0x1000>;
+
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_HSI2C9>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 420 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c9_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_10: i2c@13690000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x13690000 0x1000>;
+
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_HSI2C10>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 421 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c10_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_11: i2c@136a0000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x136a0000 0x1000>;
+
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_HSI2C11>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 422 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c11_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		pwm: pwm@136c0000 {
+			compatible = "samsung,exynos8890-pwm",
+				     "samsung,exynos4210-pwm";
+			reg = <0x136c0000 0x100>;
+			/*
+			 * The timers count from SCLK_PWM (the 26 MHz
+			 * oscillator behind a gate), not from the bus clock.
+			 */
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_SCLK_PWM>,
+				 <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_PWM>;
+			clock-names = "timers", "pclk";
+			#pwm-cells = <3>;
+			samsung,pwm-outputs = <0>, <1>, <2>, <3>;
+			status = "disabled";
+		};
+
+		pinctrl_peric0: pinctrl@136d0000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x136d0000 0x1000>;
+			interrupts = <GIC_SPI 430 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_GPIO_BUS0>;
+			clock-names = "pclk";
+		};
+
+		cmu_disp0: clock-controller@13ad0000 {
+			compatible = "samsung,exynos8890-cmu-disp0";
+			reg = <0x13ad0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_DISP0_0_400>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_DISP0_1_400>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_DISP0_DECON0_ECLK0>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_DISP0_DECON0_VCLK0>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_DISP0_DECON0_VCLK1>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_DISP0_HDMI_AUDIO>;
+			clock-names = "oscclk", "0_400", "1_400", "eclk0",
+				      "vclk0", "vclk1", "audio";
+		};
+
+		/*
+		 * Display: Samsung's DECON/DSIM/VPP stack
+		 * (drivers/video/fbdev/exynos/decon_8890, CONFIG_EXYNOS_DECON_8890).
+		 * Interrupt numbers and the properties with underscores are
+		 * the ones of the stock device tree.  The four DMA channels of
+		 * the DISP0 block: vpp0 = G0, vpp1 = G1, vpp2 = VG0, vpp3 = VG1
+		 * (the other five sit in DISP1 and are not described).
+		 * Which bus/APB gate belongs to which channel is not known
+		 * (the stock clock layer does not name them): each node takes
+		 * the AXI gate of its half and both APB gates.
+		 */
+		vpp0: vpp@13951000 {
+			compatible = "samsung,exynos8890-vpp";
+			reg = <0x13951000 0x1000>;
+			interrupts = <GIC_SPI 176 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_disp0 CLK_GOUT_DISP0_ACLK_VPP0_ACLK_0>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_PCLK_VPP0_0>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_PCLK_VPP0_1>;
+			clock-names = "aclk", "pclk0", "pclk1";
+			power-domains = <&pd_disp0>;
+			status = "disabled";
+		};
+
+		vpp1: vpp@13952000 {
+			compatible = "samsung,exynos8890-vpp";
+			reg = <0x13952000 0x1000>;
+			interrupts = <GIC_SPI 177 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_disp0 CLK_GOUT_DISP0_ACLK_VPP0_ACLK_1>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_PCLK_VPP0_0>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_PCLK_VPP0_1>;
+			clock-names = "aclk", "pclk0", "pclk1";
+			power-domains = <&pd_disp0>;
+			status = "disabled";
+		};
+
+		vpp2: vpp@13953000 {
+			compatible = "samsung,exynos8890-vpp";
+			reg = <0x13953000 0x1000>;
+			interrupts = <GIC_SPI 178 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_disp0 CLK_GOUT_DISP0_ACLK_VPP0_ACLK_0>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_PCLK_VPP0_0>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_PCLK_VPP0_1>;
+			clock-names = "aclk", "pclk0", "pclk1";
+			power-domains = <&pd_disp0>;
+			status = "disabled";
+		};
+
+		vpp3: vpp@13954000 {
+			compatible = "samsung,exynos8890-vpp";
+			reg = <0x13954000 0x1000>;
+			interrupts = <GIC_SPI 179 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_disp0 CLK_GOUT_DISP0_ACLK_VPP0_ACLK_1>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_PCLK_VPP0_0>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_PCLK_VPP0_1>;
+			clock-names = "aclk", "pclk0", "pclk1";
+			power-domains = <&pd_disp0>;
+			status = "disabled";
+		};
+
+		dsim: dsim@13900000 {
+			compatible = "samsung,exynos8890-mipi-dsi";
+			reg = <0x13900000 0x100>;
+			interrupts = <GIC_SPI 186 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_disp0 CLK_GOUT_DISP0_PCLK_DSIM0>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_PHYCLK_MIPIDPHY0_RXCLKESC0>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_PHYCLK_MIPIDPHY0_BITCLKDIV8>;
+			clock-names = "dsim_pclk", "dphy_escclk", "dphy_byteclk";
+			power-domains = <&pd_disp0>;
+			/* the M4S4 D-PHY, shared with CSIS0 of the camera */
+			phys = <&mipi_phy 1>;
+			phy-names = "dsim";
+			data_lane_cnt = <4>;
+			status = "disabled";
+		};
+
+		/*
+		 * The node name is part of the user space interface: the
+		 * Exynos hardware composer opens
+		 * /sys/devices/13960000.decon_f/vsync.
+		 */
+		decon_f: decon_f@13960000 {
+			compatible = "samsung,exynos8890-decon-f";
+			/* DECON_F; DISP_SS (output routing) */
+			reg = <0x13960000 0x10000>, <0x13970000 0x100>;
+			/* FIFO, vstatus, i80 frame done, extra, (2 unused) */
+			interrupts = <GIC_SPI 180 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 181 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 182 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 185 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_disp0 CLK_GOUT_DISP0_PCLK_DECON0>,
+				 <&cmu_disp0 CLK_MOUT_DISP0_SCLK_DISP0_DECON0_ECLK0_USER>,
+				 <&cmu_disp0 CLK_MOUT_DISP0_SCLK_DISP0_DECON0_VCLK0_USER>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_SCLK_DECON0_ECLK0>,
+				 <&cmu_disp0 CLK_GOUT_DISP0_SCLK_DECON0_VCLK0>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_DISP0_DECON0_VCLK0>,
+				 <&cmu_disp0 CLK_MOUT_DISP0_SCLK_DISP0_DECON0_VCLK0>;
+			clock-names = "decon_pclk", "eclk_user", "vclk_user",
+				      "eclk_leaf", "vclk_leaf", "vclk_top",
+				      "vclk_mux";
+			power-domains = <&pd_disp0>;
+			/*
+			 * The channels read through the two sysmmus of DISP0;
+			 * the driver maps every buffer for this device.
+			 */
+			iommus = <&sysmmu_disp0_0>, <&sysmmu_disp0_1>;
+			pinctrl-0 = <&decon_f_te_on>;
+			pinctrl-1 = <&decon_f_te_off>;
+			pinctrl-names = "decon_te_on", "decon_te_off";
+			max_win = <8>;
+			default_win = <0>;
+			psr_mode = <2>;		/* MIPI command mode */
+			trig_mode = <0>;	/* hardware (TE) trigger */
+			dsi_mode = <0>;		/* single DSI */
+			out_type = <0>;		/* DSI */
+			out_idx = <0>;		/* DSIM0 */
+			status = "disabled";
+		};
+
+		/*
+		 * System MMUs (drivers/iommu/exynos-iommu.c), all 17 of the
+		 * stock device tree, with its register blocks and interrupts.
+		 * They report version 6.0 and are driven as v5.
+		 *
+		 * Clock: stock gives each one clock, "aclk", a pwrcal group
+		 * that is the bus clock mux of the block and no leaf gate
+		 * (gate_<block>_sysmmu in S5E8890-vclk.c); the same clock is
+		 * named here.  Power domain: the one of the block (stock
+		 * takes it from the master).  The stock properties "qos",
+		 * "sysmmu,block-when-stop" and the prefetch buffer lists
+		 * ("pb-info") have no counterpart in the mainline driver.
+		 *
+		 * All disabled here; a board enables the ones it has a master
+		 * for.  Masters as in the stock tree are noted at each node.
+		 */
+
+		/*
+		 * DISP0.  Scanned through from the moment the boot loader
+		 * shows its picture: the clocks are never gated.
+		 */
+		sysmmu_disp0_0: sysmmu@13a00000 {
+			/* channels G0 (vpp@13951000), VG0 (vpp@13953000) */
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x13a00000 0x1000>;
+			interrupts = <GIC_SPI 191 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_disp0 CLK_MOUT_DISP0_ACLK_DISP0_0_400_USER>;
+			clock-names = "sysmmu";
+			power-domains = <&pd_disp0>;
+			hero2,keep-clocks-on;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		sysmmu_disp0_1: sysmmu@13a10000 {
+			/* channels G1 (vpp@13952000), VG1 (vpp@13954000) */
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x13a10000 0x1000>;
+			interrupts = <GIC_SPI 193 IRQ_TYPE_LEVEL_HIGH>;
+			/* stock: the same clock as sysmmu@13a00000 */
+			clocks = <&cmu_disp0 CLK_MOUT_DISP0_ACLK_DISP0_0_400_USER>;
+			clock-names = "sysmmu";
+			power-domains = <&pd_disp0>;
+			hero2,keep-clocks-on;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		/*
+		 * In the DISP0 domain; the D-PHY driver (mipi_phy) writes it
+		 * only while the display uses its PHY.
+		 */
+		syscon_disp0: syscon@13a60000 {
+			compatible = "samsung,exynos8890-disp0-sysreg", "syscon";
+			reg = <0x13a60000 0x1100>;
+		};
+
+		/* DISP1 (off): channels G2, VGR0 */
+		sysmmu_disp1_0: sysmmu@13e30000 {
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x13e30000 0x1000>;
+			interrupts = <GIC_SPI 232 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_disp1 CLK_MOUT_DISP1_ACLK_DISP1_0_400_USER>;
+			clock-names = "sysmmu";
+			power-domains = <&pd_disp1>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		/* DISP1 (off): channels G3, VGR1 and the write-back path */
+		sysmmu_disp1_1: sysmmu@13e40000 {
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x13e40000 0x1000>;
+			interrupts = <GIC_SPI 235 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_disp1 CLK_MOUT_DISP1_ACLK_DISP1_0_400_USER>;
+			clock-names = "sysmmu";
+			power-domains = <&pd_disp1>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		/* MFC (video codec), two */
+		sysmmu_mfc_0: sysmmu@15200000 {
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x15200000 0x1000>;
+			interrupts = <GIC_SPI 296 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mfc CLK_MOUT_MFC_ACLK_MFC_600_USER>;
+			clock-names = "sysmmu";
+			power-domains = <&pd_mfc>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		sysmmu_mfc_1: sysmmu@15220000 {
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x15220000 0x1000>;
+			interrupts = <GIC_SPI 298 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mfc CLK_MOUT_MFC_ACLK_MFC_600_USER>;
+			clock-names = "sysmmu";
+			power-domains = <&pd_mfc>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		/*
+		 * Camera (stock: one address space for the seven FIMC-IS
+		 * masters behind these six): CAM0, 4 x CAM1, ISP0.
+		 *
+		 * Clocks: unlike the others these name the two leaf gates of
+		 * each sysmmu. The camera blocks have plain gate registers
+		 * (no Q-channels), and nothing says in which state the boot
+		 * loader leaves them. Which gate belongs to which sysmmu
+		 * follows the labels of Samsung's device tree (sysmmu_is_a,
+		 * sysmmu_mc_scaler, sysmmu_vra, sysmmu_ispcpu, sysmmu_is_b,
+		 * sysmmu_is_c) and the gate names of its clock tables.
+		 */
+		sysmmu_cam0: sysmmu@140e0000 {
+			/* IS_A (sysmmu_is_a) */
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x140e0000 0x1000>;
+			interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_cam0 CLK_GOUT_CAM0_ACLK_SYSMMU6_IS_A>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_PCLK_SYSMMU6_IS_A>;
+			clock-names = "aclk", "pclk";
+			power-domains = <&pd_cam0>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		sysmmu_cam1_0: sysmmu@141b0000 {
+			/* scaler (sysmmu_mc_scaler) */
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x141b0000 0x1000>;
+			interrupts = <GIC_SPI 159 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_cam1 CLK_GOUT_CAM1_ACLK_SMMU_MC_SC>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_SMMU_MC_SC>;
+			clock-names = "aclk", "pclk";
+			power-domains = <&pd_cam1>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		sysmmu_cam1_1: sysmmu@141c0000 {
+			/* VRA, face detection (sysmmu_vra) */
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x141c0000 0x1000>;
+			interrupts = <GIC_SPI 134 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_cam1 CLK_GOUT_CAM1_ACLK_SMMU_VRA>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_SMMU_VRA>;
+			clock-names = "aclk", "pclk";
+			power-domains = <&pd_cam1>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		sysmmu_cam1_2: sysmmu@141d0000 {
+			/* the ISP's own processor (sysmmu_ispcpu) */
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x141d0000 0x1000>;
+			interrupts = <GIC_SPI 155 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_cam1 CLK_GOUT_CAM1_ACLK_SMMU_ISPCPU>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_SMMU_ISPCPU>;
+			clock-names = "aclk", "pclk";
+			power-domains = <&pd_cam1>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		sysmmu_cam1_3: sysmmu@141e0000 {
+			/* IS_B (sysmmu_is_b) */
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x141e0000 0x1000>;
+			interrupts = <GIC_SPI 157 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_cam1 CLK_GOUT_CAM1_ACLK_SMMU_IS_B>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_SMMU_IS_B>;
+			clock-names = "aclk", "pclk";
+			power-domains = <&pd_cam1>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		sysmmu_isp0: sysmmu@14280000 {
+			/* IS_C (sysmmu_is_c) */
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x14280000 0x1000>;
+			interrupts = <GIC_SPI 279 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_isp0 CLK_GOUT_ISP0_ACLK_SYSMMU601>,
+				 <&cmu_isp0 CLK_GOUT_ISP0_PCLK_SYSMMU601>;
+			clock-names = "aclk", "pclk";
+			power-domains = <&pd_isp0>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		/*
+		 * Camera: FIMC-IS, Samsung's driver
+		 * (drivers/media/platform/samsung/exynos-fimc-is2). The nodes
+		 * and their properties are the ones of Samsung's device tree,
+		 * which the driver reads as it did on Samsung's kernel; names
+		 * with underscores included, the driver finds nodes by name.
+		 *
+		 * Clocks: Samsung's kernel had one clock per name, which stood
+		 * for a group of muxes, dividers and gates. Here a name is
+		 * repeated once for every clock of its group; the driver
+		 * enables a group in this order and sets a rate on its first
+		 * clock (the divider in CMU_TOP for the names that get one).
+		 * All groups are in this node, also the ones the sensor and
+		 * preprocessor devices switch.
+		 *
+		 * One address space behind the six camera sysmmus, as on
+		 * Samsung's kernel.
+		 */
+		fimc_is: fimc_is@14370000 {
+			compatible = "samsung,exynos5-fimc-is";
+			reg = <0x14370000 0x10000>;
+			interrupts = <GIC_SPI 137 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 138 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&pd_isp0>;
+			iommus = <&sysmmu_cam0>, <&sysmmu_cam1_0>,
+				 <&sysmmu_cam1_1>, <&sysmmu_cam1_2>,
+				 <&sysmmu_cam1_3>, <&sysmmu_isp0>;
+			clocks = <&oscclk>,
+				 <&cmu_isp0 CLK_GOUT_ISP0_ACLK_FIMC_ISP0>,
+				 <&cmu_isp0 CLK_GOUT_ISP0_PCLK_FIMC_ISP0>,
+				 <&cmu_isp0 CLK_GOUT_ISP0_ACLK_FIMC_TPU>,
+				 <&cmu_isp0 CLK_GOUT_ISP0_PCLK_FIMC_TPU>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_ISP0_ISP0_528>,
+				 <&cmu_isp0 CLK_MOUT_ISP0_ACLK_ISP0_528_USER>,
+				 <&cmu_isp0 CLK_DOUT_ISP0_PCLK_ISP0>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_ISP0_TPU_400>,
+				 <&cmu_isp0 CLK_MOUT_ISP0_ACLK_ISP0_TPU_400_USER>,
+				 <&cmu_isp0 CLK_DOUT_ISP0_PCLK_ISP0_TPU>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_ISP0_TREX_528>,
+				 <&cmu_isp0 CLK_MOUT_ISP0_ACLK_ISP0_TREX_528_USER>,
+				 <&cmu_isp0 CLK_DOUT_ISP0_PCLK_ISP0_TREX_264>,
+				 <&cmu_isp0 CLK_DOUT_ISP0_PCLK_ISP0_TREX_132>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_ISP0_PXL_ASBS_IS_C_FROM_IS_D>,
+				 <&cmu_isp0 CLK_MOUT_ISP0_ACLK_ISP0_PXL_ASBS_IS_C_FROM_IS_D_USER>,
+				 <&cmu_isp1 CLK_GOUT_ISP1_ACLK_FIMC_ISP1>,
+				 <&cmu_isp1 CLK_GOUT_ISP1_ACLK_XIU_N_ASYNC_SI>,
+				 <&cmu_isp1 CLK_GOUT_ISP1_PCLK_FIMC_ISP1>,
+				 <&cmu_isp1 CLK_GOUT_ISP1_PCLK_SYSREG_ISP1>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_ISP1_ISP1_468>,
+				 <&cmu_isp1 CLK_MOUT_ISP1_ACLK_ISP1_468_USER>,
+				 <&cmu_isp1 CLK_DOUT_ISP1_PCLK_ISP1_234>,
+				 <&cmu_top CLK_DOUT_TOP_SCLK_ISP_SENSOR0>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_ISP_SENSOR0>,
+				 <&cmu_top CLK_DOUT_TOP_SCLK_ISP_SENSOR1>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_ISP_SENSOR1>,
+				 <&cmu_top CLK_DOUT_TOP_SCLK_ISP_SENSOR2>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_ISP_SENSOR2>,
+				 <&cmu_top CLK_DOUT_TOP_SCLK_ISP_SENSOR3>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_ISP_SENSOR3>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_ACLK_CSIS0>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_PCLK_CSIS0>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_ACLK_CSIS1>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_PCLK_CSIS1>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_ACLK_PXL_ASBS_CSIS2_INT>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_ACLK_3AA0>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_PCLK_3AA0>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_ACLK_3AA1>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_PCLK_3AA1>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_PCLK_HPM_APBIF_CAM0>,
+				 <&cmu_cam0 CLK_GOUT_CAM0_SCLK_PROMISE_CAM0>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM0_CSIS0_414>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_ACLK_CAM0_CSIS0_414_USER>,
+				 <&cmu_cam0 CLK_DOUT_CAM0_PCLK_CAM0_CSIS0_207>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM0_CSIS1_168>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_ACLK_CAM0_CSIS1_168_USER>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM0_CSIS2_234>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_ACLK_CAM0_CSIS2_234_USER>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM0_CSIS3_132>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_ACLK_CAM0_CSIS3_132_USER>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM0_3AA0_414>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_ACLK_CAM0_3AA0_414_USER>,
+				 <&cmu_cam0 CLK_DOUT_CAM0_PCLK_CAM0_3AA0_207>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM0_3AA1_414>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_ACLK_CAM0_3AA1_414_USER>,
+				 <&cmu_cam0 CLK_DOUT_CAM0_PCLK_CAM0_3AA1_207>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM0_TREX_528>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_ACLK_CAM0_TREX_528_USER>,
+				 <&cmu_cam0 CLK_DOUT_CAM0_PCLK_CAM0_TREX_264>,
+				 <&cmu_cam0 CLK_DOUT_CAM0_PCLK_CAM0_TREX_132>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_PHYCLK_RXBYTECLKHS0_CSIS0_USER>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_PHYCLK_RXBYTECLKHS1_CSIS0_USER>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_PHYCLK_RXBYTECLKHS2_CSIS0_USER>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_PHYCLK_RXBYTECLKHS3_CSIS0_USER>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_PHYCLK_RXBYTECLKHS0_CSIS1_USER>,
+				 <&cmu_cam0 CLK_MOUT_CAM0_PHYCLK_RXBYTECLKHS1_CSIS1_USER>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_ACLK_ASYNC_CA7_TO_DRAM>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_CSIS2>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_ACLK_CSIS2>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_CSIS3>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_ACLK_CSIS3>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_ACLK_VRA>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_VRA>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_ACLK_MC_SC>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_SCLK_CAM1_ISP_IS_B_OSCCLK_I2C0_ISP>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_I2C0>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_SCLK_CAM1_ISP_IS_B_OSCCLK_I2C1_ISP>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_I2C1>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_SCLK_CAM1_ISP_IS_B_OSCCLK_I2C2_ISP>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_I2C2>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_SCLK_CAM1_ISP_IS_B_OSCCLK_I2C3_ISP>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_I2C3>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_WDT>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_MCUCTL>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_UART>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_ACLK_PDMA>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_PWM>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_SCLK_ISP_PERI_IS_B_SPI0_EXT_CLK_ISP>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_SPI0>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_SCLK_ISP_PERI_IS_B_SPI1_EXT_CLK_ISP>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_PCLK_SPI1>,
+				 <&cmu_top CLK_DOUT_TOP_SCLK_CAM1_ISP_SPI0>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_CAM1_ISP_SPI0>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_SCLK_CAM1_ISP_SPI0_USER>,
+				 <&cmu_top CLK_DOUT_TOP_SCLK_CAM1_ISP_SPI1>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_CAM1_ISP_SPI1>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_SCLK_CAM1_ISP_SPI1_USER>,
+				 <&cmu_top CLK_DOUT_TOP_SCLK_CAM1_ISP_UART>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_CAM1_ISP_UART>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_SCLK_CAM1_ISP_UART_USER>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_SCLK_ISP_PERI_IS_B_PWM_ISP>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_SCLK_ISP_PERI_IS_B_UART_EXT_CLK_ISP>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM1_ARM_672>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_ACLK_CAM1_ARM_672_USER>,
+				 <&cmu_cam1 CLK_DOUT_CAM1_PCLK_CAM1_ARM_168>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM1_TREX_VRA_528>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_ACLK_CAM1_TREX_VRA_528_USER>,
+				 <&cmu_cam1 CLK_DOUT_CAM1_PCLK_CAM1_TREX_VRA_264>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM1_TREX_B_528>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_ACLK_CAM1_TREX_B_528_USER>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM1_BUS_264>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_ACLK_CAM1_BUS_264_USER>,
+				 <&cmu_cam1 CLK_DOUT_CAM1_PCLK_CAM1_BUS_132>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM1_PERI_84>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_ACLK_CAM1_PERI_84_USER>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM1_CSIS2_414>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_ACLK_CAM1_CSIS2_414_USER>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM1_CSIS3_132>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_ACLK_CAM1_CSIS3_132_USER>,
+				 <&cmu_top CLK_UMOUT_TOP_ACLK_CAM1_SCL_566>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_ACLK_CAM1_SCL_566_USER>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_PHYCLK_RXBYTECLKHS0_CSIS2_USER>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_PHYCLK_RXBYTECLKHS1_CSIS2_USER>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_PHYCLK_RXBYTECLKHS2_CSIS2_USER>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_PHYCLK_RXBYTECLKHS3_CSIS2_USER>,
+				 <&cmu_cam1 CLK_MOUT_CAM1_PHYCLK_RXBYTECLKHS0_CSIS3_USER>,
+				 /*
+				  * Not Samsung's: the CMU_TOP muxes and dividers
+				  * of the ECT's dvfs_cam domain, named as the ECT
+				  * names them (lower case), and ISP_PLL. The
+				  * driver lowers them to a level whose voltage
+				  * the rail has; nothing else uses these names.
+				  */
+				 <&cmu_top CLK_MOUT_TOP_ACLK_CAM0_TREX_528>,
+				 <&cmu_top CLK_MOUT_TOP_ACLK_CAM0_CSIS0_414>,
+				 <&cmu_top CLK_MOUT_TOP_ACLK_CAM0_CSIS1_168>,
+				 <&cmu_top CLK_MOUT_TOP_ACLK_CAM0_CSIS2_234>,
+				 <&cmu_top CLK_MOUT_TOP_ACLK_CAM0_3AA0_414>,
+				 <&cmu_top CLK_MOUT_TOP_ACLK_CAM0_3AA1_414>,
+				 <&cmu_top CLK_MOUT_TOP_ACLK_CAM0_CSIS3_132>,
+				 <&cmu_top CLK_DOUT_TOP_ACLK_CAM0_TREX_528>,
+				 <&cmu_top CLK_DOUT_TOP_ACLK_CAM0_CSIS0_414>,
+				 <&cmu_top CLK_DOUT_TOP_ACLK_CAM0_CSIS1_168>,
+				 <&cmu_top CLK_DOUT_TOP_ACLK_CAM0_CSIS2_234>,
+				 <&cmu_top CLK_DOUT_TOP_ACLK_CAM0_3AA0_414>,
+				 <&cmu_top CLK_DOUT_TOP_ACLK_CAM0_3AA1_414>,
+				 <&cmu_top CLK_DOUT_TOP_ACLK_CAM0_CSIS3_132>,
+				 <&cmu_top CLK_FOUT_ISP_PLL>;
+			clock-names = "oscclk", "gate_fimc_isp0",
+				      "gate_fimc_isp0", "gate_fimc_tpu",
+				      "gate_fimc_tpu", "isp0", "isp0", "isp0",
+				      "isp0_tpu", "isp0_tpu", "isp0_tpu",
+				      "isp0_trex", "isp0_trex", "isp0_trex",
+				      "isp0_trex", "pxmxdx_isp0_pxl",
+				      "pxmxdx_isp0_pxl", "gate_fimc_isp1",
+				      "gate_fimc_isp1", "gate_fimc_isp1",
+				      "gate_fimc_isp1", "isp1", "isp1", "isp1",
+				      "isp_sensor0", "isp_sensor0",
+				      "isp_sensor1", "isp_sensor1",
+				      "isp_sensor2", "isp_sensor2",
+				      "isp_sensor3", "isp_sensor3",
+				      "gate_csis0", "gate_csis0", "gate_csis1",
+				      "gate_csis1", "gate_fimc_bns",
+				      "gate_fimc_3aa0", "gate_fimc_3aa0",
+				      "gate_fimc_3aa1", "gate_fimc_3aa1",
+				      "gate_hpm", "gate_hpm", "pxmxdx_csis0",
+				      "pxmxdx_csis0", "pxmxdx_csis0",
+				      "pxmxdx_csis1", "pxmxdx_csis1",
+				      "pxmxdx_csis2", "pxmxdx_csis2",
+				      "pxmxdx_csis3", "pxmxdx_csis3",
+				      "pxmxdx_3aa0", "pxmxdx_3aa0",
+				      "pxmxdx_3aa0", "pxmxdx_3aa1",
+				      "pxmxdx_3aa1", "pxmxdx_3aa1",
+				      "pxmxdx_trex", "pxmxdx_trex",
+				      "pxmxdx_trex", "pxmxdx_trex",
+				      "hs0_csis0_rx_byte", "hs1_csis0_rx_byte",
+				      "hs2_csis0_rx_byte", "hs3_csis0_rx_byte",
+				      "hs0_csis1_rx_byte", "hs1_csis1_rx_byte",
+				      "gate_isp_cpu", "gate_csis2",
+				      "gate_csis2", "gate_csis3", "gate_csis3",
+				      "gate_fimc_vra", "gate_fimc_vra",
+				      "gate_mc_scaler", "gate_i2c0_isp",
+				      "gate_i2c0_isp", "gate_i2c1_isp",
+				      "gate_i2c1_isp", "gate_i2c2_isp",
+				      "gate_i2c2_isp", "gate_i2c3_isp",
+				      "gate_i2c3_isp", "gate_wdt_isp",
+				      "gate_mcuctl_isp", "gate_uart_isp",
+				      "gate_pdma_isp", "gate_pwm_isp",
+				      "gate_spi0_isp", "gate_spi0_isp",
+				      "gate_spi1_isp", "gate_spi1_isp",
+				      "isp_spi0", "isp_spi0", "isp_spi0",
+				      "isp_spi1", "isp_spi1", "isp_spi1",
+				      "isp_uart", "isp_uart", "isp_uart",
+				      "gate_sclk_pwm_isp",
+				      "gate_sclk_uart_isp", "cam1_arm",
+				      "cam1_arm", "cam1_arm", "cam1_vra",
+				      "cam1_vra", "cam1_vra", "cam1_trex",
+				      "cam1_trex", "cam1_bus", "cam1_bus",
+				      "cam1_bus", "cam1_peri", "cam1_peri",
+				      "cam1_csis2", "cam1_csis2", "cam1_csis3",
+				      "cam1_csis3", "cam1_scl", "cam1_scl",
+				      "cam1_phy0_csis2", "cam1_phy1_csis2",
+				      "cam1_phy2_csis2", "cam1_phy3_csis2",
+				      "cam1_phy0_csis3",
+				      "top_mux_aclk_cam0_trex_528",
+				      "top_mux_aclk_cam0_csis0_414",
+				      "top_mux_aclk_cam0_csis1_168",
+				      "top_mux_aclk_cam0_csis2_234",
+				      "top_mux_aclk_cam0_3aa0_414",
+				      "top_mux_aclk_cam0_3aa1_414",
+				      "top_mux_aclk_cam0_csis3_132",
+				      "top_div_aclk_cam0_trex_528",
+				      "top_div_aclk_cam0_csis0_414",
+				      "top_div_aclk_cam0_csis1_168",
+				      "top_div_aclk_cam0_csis2_234",
+				      "top_div_aclk_cam0_3aa0_414",
+				      "top_div_aclk_cam0_3aa1_414",
+				      "top_div_aclk_cam0_csis3_132",
+				      "isp_pll";
+			status = "disabled";
+		};
+
+		/*
+		 * The sensor interfaces: a MIPI CSI-2 receiver each, and the
+		 * BNS (0x14020000) they share. 0 and 2 are in CAM0 (CSIS0,
+		 * CSIS1), 1 and 3 in CAM1 (CSIS2, CSIS3); 4 and 5 are the
+		 * first interface again for Samsung's standby scenario. The
+		 * D-PHYs are those of Samsung's tree (phy_cam0_csi 0 and 1,
+		 * phy_cam1_csi 0 and 1); CSIS0's is half of the display's.
+		 */
+		fimc_is_sensor0: fimc_is_sensor@14000000 {
+			compatible = "samsung,exynos5-fimc-is-sensor";
+			reg = <0x14000000 0x10000>, <0x14020000 0x10000>;
+			interrupts = <GIC_SPI 104 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&pd_cam0>;
+			phys = <&mipi_phy 0>;	/* CSIS0 */
+			phy-names = "csis_dphy";
+			scenario = <0>;
+			id = <0>;
+			csi_ch = <0>;
+			flite_ch = <0>;
+			is_bns = <1>;
+			status = "disabled";
+		};
+
+		fimc_is_sensor1: fimc_is_sensor@14100000 {
+			compatible = "samsung,exynos5-fimc-is-sensor";
+			reg = <0x14100000 0x10000>, <0x14020000 0x10000>;
+			interrupts = <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&pd_cam0>;
+			phys = <&mipi_phy 4>;	/* CSIS2 */
+			phy-names = "csis_dphy";
+			scenario = <0>;
+			id = <1>;
+			csi_ch = <2>;
+			flite_ch = <0>;
+			is_bns = <1>;
+			status = "disabled";
+		};
+
+		fimc_is_sensor2: fimc_is_sensor@14010000 {
+			compatible = "samsung,exynos5-fimc-is-sensor";
+			reg = <0x14010000 0x10000>, <0x14020000 0x10000>;
+			interrupts = <GIC_SPI 105 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&pd_cam0>;
+			phys = <&mipi_phy 2>;	/* CSIS1 */
+			phy-names = "csis_dphy";
+			scenario = <0>;
+			id = <2>;
+			csi_ch = <1>;
+			flite_ch = <100>;
+			is_bns = <0>;
+			status = "disabled";
+		};
+
+		fimc_is_sensor3: fimc_is_sensor@14110000 {
+			compatible = "samsung,exynos5-fimc-is-sensor";
+			reg = <0x14110000 0x10000>, <0x14020000 0x10000>;
+			interrupts = <GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&pd_cam0>;
+			phys = <&mipi_phy 5>;	/* CSIS3 */
+			phy-names = "csis_dphy";
+			scenario = <0>;
+			id = <3>;
+			csi_ch = <3>;
+			flite_ch = <100>;
+			is_bns = <0>;
+			status = "disabled";
+		};
+
+		fimc_is_sensor4: fimc_is_sensor_stdby@14000000 {
+			compatible = "samsung,exynos5-fimc-is-sensor";
+			reg = <0x14000000 0x10000>, <0x14020000 0x10000>;
+			interrupts = <GIC_SPI 104 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&pd_cam0>;
+			phys = <&mipi_phy 0>;	/* CSIS0 */
+			phy-names = "csis_dphy";
+			scenario = <0>;
+			id = <4>;
+			csi_ch = <0>;
+			flite_ch = <0>;
+			is_bns = <1>;
+			status = "disabled";
+		};
+
+		fimc_is_sensor5: fimc_is_sensor_stdby_front@14000000 {
+			compatible = "samsung,exynos5-fimc-is-sensor";
+			reg = <0x14000000 0x10000>, <0x14020000 0x10000>;
+			interrupts = <GIC_SPI 104 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&pd_cam0>;
+			phys = <&mipi_phy 0>;	/* CSIS0 */
+			phy-names = "csis_dphy";
+			scenario = <0>;
+			id = <5>;
+			csi_ch = <0>;
+			flite_ch = <0>;
+			is_bns = <1>;
+			status = "disabled";
+		};
+
+		/* The companion chip between the rear sensor and CSIS0 */
+		fimc_is_preprocessor: fimc_is_preprocessor@14020000 {
+			compatible = "samsung,exynos5-fimc-is-preprocessor";
+			power-domains = <&pd_cam1>;
+			scenario = <0>;
+			id = <0>;
+			mclk_ch = <1>;
+			status = "disabled";
+		};
+
+		/*
+		 * The two SPI ports inside CAM1, shared by the kernel and the
+		 * camera firmware: the first for the calibration memory of the
+		 * rear camera module, the second for the companion chip. Their
+		 * FIFOs are 256 bytes deep (the PERIC ports have 64), hence the
+		 * own compatible. No DMA is described (Samsung's tree has none
+		 * either). A board gives them their pins.
+		 */
+		spi_8: spi@14390000 {
+			compatible = "samsung,exynos8890-cam-spi";
+			reg = <0x14390000 0x100>;
+
+			clocks = <&cmu_cam1 CLK_GOUT_CAM1_PCLK_SPI0>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_SCLK_ISP_PERI_IS_B_SPI0_EXT_CLK_ISP>;
+			clock-names = "spi", "spi_busclk0";
+
+			interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
+
+			power-domains = <&pd_cam1>;
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		spi_9: spi@143a0000 {
+			compatible = "samsung,exynos8890-cam-spi";
+			reg = <0x143a0000 0x100>;
+
+			clocks = <&cmu_cam1 CLK_GOUT_CAM1_PCLK_SPI1>,
+				 <&cmu_cam1 CLK_GOUT_CAM1_SCLK_ISP_PERI_IS_B_SPI1_EXT_CLK_ISP>;
+			clock-names = "spi", "spi_busclk0";
+
+			interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
+
+			power-domains = <&pd_cam1>;
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		/* MSCL block: JPEG, the two scalers, G2D */
+		sysmmu_jpeg: sysmmu@15060000 {
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x15060000 0x1000>;
+			interrupts = <GIC_SPI 260 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mscl CLK_MOUT_MSCL_ACLK_MSCL0_528_USER>,
+				 <&cmu_mscl CLK_GOUT_MSCL_ACLK_SMMU_JPEG>,
+				 <&cmu_mscl CLK_GOUT_MSCL_PCLK_SMMU_JPEG>;
+			clock-names = "sysmmu", "aclk", "pclk";
+			power-domains = <&pd_mscl>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		sysmmu_mscl_0: sysmmu@15040000 {
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x15040000 0x1000>;
+			interrupts = <GIC_SPI 262 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mscl CLK_MOUT_MSCL_ACLK_MSCL0_528_USER>,
+				 <&cmu_mscl CLK_GOUT_MSCL_ACLK_SMMU_MSCL_0>,
+				 <&cmu_mscl CLK_GOUT_MSCL_PCLK_SMMU_MSCL_0>;
+			clock-names = "sysmmu", "aclk", "pclk";
+			power-domains = <&pd_mscl>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		sysmmu_mscl_1: sysmmu@15140000 {
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x15140000 0x1000>;
+			interrupts = <GIC_SPI 265 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mscl CLK_MOUT_MSCL_ACLK_MSCL0_528_USER>,
+				 <&cmu_mscl CLK_GOUT_MSCL_ACLK_SMMU_MSCL_1>,
+				 <&cmu_mscl CLK_GOUT_MSCL_PCLK_SMMU_MSCL_1>;
+			clock-names = "sysmmu", "aclk", "pclk";
+			power-domains = <&pd_mscl>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		sysmmu_g2d: sysmmu@15190000 {
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x15190000 0x1000>;
+			interrupts = <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mscl CLK_MOUT_MSCL_ACLK_MSCL0_528_USER>;
+			clock-names = "sysmmu";
+			power-domains = <&pd_mscl>;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		/*
+		 * The two MSCL scalers, Samsung's driver (exynos-scaler). Clock
+		 * names as in Samsung's driver: the gates of the block, and
+		 * the multiplexer of the block that the driver turns from the
+		 * oscillator to the clock from CMU_TOP (as Samsung's power code
+		 * did when the gate was enabled).
+		 */
+		scaler_0: scaler@15000000 {
+			compatible = "samsung,exynos5-scaler";
+			reg = <0x15000000 0x1300>;
+			interrupts = <GIC_SPI 258 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mscl CLK_GOUT_MSCL_ACLK_MSCL_0>,
+				 <&cmu_mscl CLK_GOUT_MSCL_PCLK_MSCL_0>,
+				 <&cmu_mscl CLK_MOUT_MSCL_ACLK_MSCL0_528_USER>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_MSCL0_528>;
+			clock-names = "gate", "gate2", "mux_user", "mux_src";
+			power-domains = <&pd_mscl>;
+			iommus = <&sysmmu_mscl_0>;
+			status = "disabled";
+		};
+
+		scaler_1: scaler@15010000 {
+			compatible = "samsung,exynos5-scaler";
+			reg = <0x15010000 0x1300>;
+			interrupts = <GIC_SPI 259 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mscl CLK_GOUT_MSCL_ACLK_MSCL_1>,
+				 <&cmu_mscl CLK_GOUT_MSCL_PCLK_MSCL_1>,
+				 <&cmu_mscl CLK_MOUT_MSCL_ACLK_MSCL0_528_USER>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_MSCL0_528>;
+			clock-names = "gate", "gate2", "mux_user", "mux_src";
+			power-domains = <&pd_mscl>;
+			iommus = <&sysmmu_mscl_1>;
+			status = "disabled";
+		};
+
+		/*
+		 * SMFC, the hardware JPEG codec, Samsung's driver (exynos-smfc).
+		 * The stock node has only "gate" (Samsung's gate_mscl_jpeg,
+		 * the multiplexer of the block); here the ACLK gate of the
+		 * codec, and the multiplexer as for the scalers. Its APB
+		 * bridge gates are never stopped (CLK_IGNORE_UNUSED).
+		 */
+		jpeg: jpeg@15020000 {
+			compatible = "samsung,exynos8890-jpeg";
+			reg = <0x15020000 0x1000>;
+			interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mscl CLK_GOUT_MSCL_ACLK_JPEG>,
+				 <&cmu_mscl CLK_MOUT_MSCL_ACLK_MSCL0_528_USER>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_MSCL0_528>;
+			clock-names = "gate", "mux_user", "mux_src";
+			power-domains = <&pd_mscl>;
+			iommus = <&sysmmu_jpeg>;
+			status = "disabled";
+		};
+
+		/* audio (LPASS) */
+		sysmmu_aud: sysmmu@114e0000 {
+			compatible = "samsung,exynos8890-sysmmu",
+				     "samsung,exynos-sysmmu";
+			reg = <0x114e0000 0x1000>;
+			interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_aud CLK_GOUT_AUD_ACLK_SMMU>,
+				 <&cmu_aud CLK_GOUT_AUD_PCLK_SMMU>;
+			clock-names = "aclk", "pclk";
+			power-domains = <&pd_aud>;
+			/*
+			 * Its master, the PL330, has IRQ safe runtime PM and
+			 * cannot switch it.  The two gates are among the
+			 * clocks Samsung's kernel never stops while the audio
+			 * block is in use.
+			 */
+			hero2,always-on;
+			hero2,keep-clocks-on;
+			#iommu-cells = <0>;
+			status = "disabled";
+		};
+
+		cmu_disp1: clock-controller@13f00000 {
+
+			compatible = "samsung,exynos8890-cmu-disp1";
+			reg = <0x13f00000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_DISP1_0_400>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_DISP1_1_400>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_DISP1_DECON1_ECLK0>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_DISP1_DECON1_ECLK1>;
+			clock-names = "oscclk", "0_400", "1_400", "eclk0",
+				      "eclk01";
+		};
+
+		/*
+		 * Clock controllers inside power domains. They are runtime PM
+		 * devices of their domain: probing one powers the domain up
+		 * if it is off, registers the clocks and lets the controller
+		 * suspend and the domain go down again, unless the driver is
+		 * told to hold it (clk_exynos8890.<block>_hold; the default
+		 * for the camera blocks) or the domain is not switched
+		 * (exynos_pm_domains.<domain>_keep). Disabled here; a board
+		 * enables the ones it uses.
+		 */
+		cmu_cam0_local: clock-controller@140f0000 {
+			compatible = "samsung,exynos8890-cmu-cam0-local";
+			reg = <0x140f0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM0_TREX_528>;
+			clock-names = "oscclk", "bus";
+			power-domains = <&pd_cam0>;
+			status = "disabled";
+		};
+
+		cmu_cam1_local: clock-controller@141f0000 {
+			compatible = "samsung,exynos8890-cmu-cam1-local";
+			reg = <0x141f0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM1_BUS_264>;
+			clock-names = "oscclk", "bus";
+			power-domains = <&pd_cam1>;
+			status = "disabled";
+		};
+
+		cmu_isp0_local: clock-controller@14290000 {
+			compatible = "samsung,exynos8890-cmu-isp0-local";
+			reg = <0x14290000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_ISP0_TREX_528>;
+			clock-names = "oscclk", "bus";
+			power-domains = <&pd_isp0>;
+			status = "disabled";
+		};
+
+		cmu_isp1_local: clock-controller@142f0000 {
+			compatible = "samsung,exynos8890-cmu-isp1-local";
+			reg = <0x142f0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_ISP1_ISP1_468>;
+			clock-names = "oscclk", "bus";
+			power-domains = <&pd_isp1>;
+			status = "disabled";
+		};
+
+		cmu_cam0: clock-controller@144d0000 {
+			compatible = "samsung,exynos8890-cmu-cam0";
+			reg = <0x144d0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM0_TREX_528>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM0_CSIS0_414>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM0_CSIS1_168>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM0_CSIS2_234>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM0_CSIS3_132>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM0_3AA0_414>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM0_3AA1_414>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PROMISE_DISP>;
+			clock-names = "oscclk", "bus", "csis0_414", "csis1_168",
+				      "csis2_234", "csis3_132", "3aa0_414",
+				      "3aa1_414", "promise_disp";
+			power-domains = <&pd_cam0>;
+			status = "disabled";
+		};
+
+		/*
+		 * In the CAM0 and CAM1 domains: only to be accessed while the
+		 * domain is on (the D-PHY driver writes them only for a camera
+		 * interface that is in use).
+		 */
+		syscon_cam0: syscon@144f0000 {
+			compatible = "samsung,exynos8890-cam0-sysreg", "syscon";
+			reg = <0x144f0000 0x1100>;
+		};
+
+		cmu_cam1: clock-controller@145d0000 {
+			compatible = "samsung,exynos8890-cmu-cam1";
+			reg = <0x145d0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM1_BUS_264>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM1_ARM_672>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM1_TREX_VRA_528>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM1_TREX_B_528>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM1_PERI_84>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM1_CSIS2_414>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM1_CSIS3_132>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_CAM1_SCL_566>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_CAM1_ISP_SPI0>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_CAM1_ISP_SPI1>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_CAM1_ISP_UART>;
+			clock-names = "oscclk", "bus", "arm_672",
+				      "trex_vra_528", "trex_b_528", "peri_84",
+				      "csis2_414", "csis3_132", "scl_566",
+				      "isp_spi0", "isp_spi1", "isp_uart";
+			power-domains = <&pd_cam1>;
+			status = "disabled";
+		};
+
+		syscon_cam1: syscon@145f0000 {
+			compatible = "samsung,exynos8890-cam1-sysreg", "syscon";
+			reg = <0x145f0000 0x1100>;
+		};
+
+		cmu_isp0: clock-controller@146d0000 {
+			compatible = "samsung,exynos8890-cmu-isp0";
+			reg = <0x146d0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_ISP0_TREX_528>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_ISP0_ISP0_528>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_ISP0_TPU_400>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_ISP0_PXL_ASBS_IS_C_FROM_IS_D>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PROMISE_INT>;
+			clock-names = "oscclk", "bus", "isp0_528", "tpu_400",
+				      "pxl_asbs_is_c_from_is_d", "promise_int";
+			power-domains = <&pd_isp0>;
+			status = "disabled";
+		};
+
+		cmu_isp1: clock-controller@147d0000 {
+			compatible = "samsung,exynos8890-cmu-isp1";
+			reg = <0x147d0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_ISP1_ISP1_468>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PROMISE_INT>;
+			clock-names = "oscclk", "bus", "promise_int";
+			power-domains = <&pd_isp1>;
+			status = "disabled";
+		};
+
+		cmu_bus1: clock-controller@14800000 {
+			compatible = "samsung,exynos8890-cmu-bus1";
+			reg = <0x14800000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_BUS0_528>,
+				 <&cmu_top CLK_GOUT_TOP_PCLK_BUS1_132>;
+			clock-names = "oscclk", "528", "132";
+		};
+
+		cmu_g3d: clock-controller@14aa0000 {
+			compatible = "samsung,exynos8890-cmu-g3d";
+			reg = <0x14aa0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_FOUT_G3D_PLL>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_G3D>;
+			clock-names = "oscclk", "pll", "bus";
+		};
+
+		gpu: gpu@14ac0000 {
+			compatible = "samsung,exynos8890-mali", "arm,mali-t880";
+			reg = <0x14ac0000 0x5000>;
+
+			clocks = <&cmu_g3d CLK_GOUT_G3D_ACLK_G3D>;
+			clock-names = "core";
+
+			interrupts = <GIC_SPI 225 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 226 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 224 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "job", "mmu", "gpu";
+
+			status = "disabled";
+		};
+
+		serial_5: serial@14c10000 {
+			compatible = "samsung,exynos8890-uart",
+				     "samsung,exynos8895-uart";
+			reg = <0x14c10000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_UART5>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_UART5>;
+			clock-names = "uart", "clk_uart_baud0";
+
+			interrupts = <GIC_SPI 436 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&uart5_bus>;
+			pinctrl-names = "default";
+
+			samsung,uart-fifosize = <64>;
+
+			status = "disabled";
+		};
+
+		serial_1: serial@14c20000 {
+			compatible = "samsung,exynos8890-uart",
+				     "samsung,exynos8895-uart";
+			reg = <0x14c20000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_UART1>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_UART1>;
+			clock-names = "uart", "clk_uart_baud0";
+
+			interrupts = <GIC_SPI 432 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&uart1_bus>;
+			pinctrl-names = "default";
+
+			samsung,uart-fifosize = <256>;
+
+			status = "disabled";
+		};
+
+		serial_2: serial@14c30000 {
+			compatible = "samsung,exynos8890-uart",
+				     "samsung,exynos8895-uart";
+			reg = <0x14c30000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_UART2>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_UART2>;
+			clock-names = "uart", "clk_uart_baud0";
+
+			interrupts = <GIC_SPI 433 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&uart2_bus>;
+			pinctrl-names = "default";
+
+			samsung,uart-fifosize = <16>;
+
+			status = "disabled";
+		};
+
+		serial_3: serial@14c40000 {
+			compatible = "samsung,exynos8890-uart",
+				     "samsung,exynos8895-uart";
+			reg = <0x14c40000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_UART3>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_UART3>;
+			clock-names = "uart", "clk_uart_baud0";
+
+			interrupts = <GIC_SPI 434 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&uart3_bus>;
+			pinctrl-names = "default";
+
+			samsung,uart-fifosize = <64>;
+
+			status = "disabled";
+		};
+
+		serial_4: serial@14c50000 {
+			compatible = "samsung,exynos8890-uart",
+				     "samsung,exynos8895-uart";
+			reg = <0x14c50000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_UART4>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_UART4>;
+			clock-names = "uart", "clk_uart_baud0";
+
+			interrupts = <GIC_SPI 435 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&uart4_bus>;
+			pinctrl-names = "default";
+
+			samsung,uart-fifosize = <256>;
+
+			status = "disabled";
+		};
+
+		cmu_peric1: clock-controller@14c80000 {
+			compatible = "samsung,exynos8890-cmu-peric1";
+			reg = <0x14c80000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_PERIC1_66>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_SPI0>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_SPI1>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_SPI2>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_SPI3>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_SPI4>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_SPI5>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_SPI6>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_SPI7>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_UART1>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_UART2>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_UART3>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_UART4>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PERIC1_UART5>;
+			clock-names = "oscclk", "66", "spi0", "spi1",
+				      "spi2", "spi3", "spi4", "spi5", "spi6",
+				      "spi7", "uart1", "uart2", "uart3",
+				      "uart4", "uart5";
+		};
+
+		pinctrl_ese: pinctrl@14c90000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x14c90000 0x1000>;
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_GPIO_ESE>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 458 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		pinctrl_fp: pinctrl@14ca0000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x14ca0000 0x1000>;
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_GPIO_FF>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 459 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		pinctrl_peric1: pinctrl@14cc0000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x14cc0000 0x1000>;
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_GPIO_PERIC1>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 460 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		pinctrl_nfc: pinctrl@14cd0000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x14cd0000 0x1000>;
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_GPIO_NFC>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 456 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		pinctrl_touch: pinctrl@14ce0000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x14ce0000 0x1000>;
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_GPIO_TOUCH>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 457 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		spi_0: spi@14d20000 {
+			compatible = "samsung,exynos8890-spi";
+			reg = <0x14d20000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_SPI0>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_SPI0>;
+			clock-names = "spi", "spi_busclk0";
+
+			interrupts = <GIC_SPI 448 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&spi0_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		spi_1: spi@14d30000 {
+			compatible = "samsung,exynos8890-spi";
+			reg = <0x14d30000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_SPI1>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_SPI1>;
+			clock-names = "spi", "spi_busclk0";
+
+			interrupts = <GIC_SPI 449 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&spi1_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		spi_2: spi@14d40000 {
+			compatible = "samsung,exynos8890-spi";
+			reg = <0x14d40000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_SPI2>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_SPI2>;
+			clock-names = "spi", "spi_busclk0";
+
+			interrupts = <GIC_SPI 450 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&spi2_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		spi_3: spi@14d50000 {
+			compatible = "samsung,exynos8890-spi";
+			reg = <0x14d50000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_SPI3>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_SPI3>;
+			clock-names = "spi", "spi_busclk0";
+
+			interrupts = <GIC_SPI 451 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&spi3_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		spi_4: spi@14d70000 {
+			compatible = "samsung,exynos8890-spi";
+			reg = <0x14d70000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_SPI4>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_SPI4>;
+			clock-names = "spi", "spi_busclk0";
+
+			interrupts = <GIC_SPI 452 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&spi4_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		spi_5: spi@14d90000 {
+			compatible = "samsung,exynos8890-spi";
+			reg = <0x14d90000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_SPI5>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_SPI5>;
+			clock-names = "spi", "spi_busclk0";
+
+			interrupts = <GIC_SPI 453 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&spi5_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		spi_6: spi@14da0000 {
+			compatible = "samsung,exynos8890-spi";
+			reg = <0x14da0000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_SPI6>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_SPI6>;
+			clock-names = "spi", "spi_busclk0";
+
+			interrupts = <GIC_SPI 454 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&spi6_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		spi_7: spi@14dc0000 {
+			compatible = "samsung,exynos8890-spi";
+			reg = <0x14dc0000 0x100>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_SPI7>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_SPI7>;
+			clock-names = "spi", "spi_busclk0";
+
+			interrupts = <GIC_SPI 455 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&spi7_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_6: i2c@14e00000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x14e00000 0x1000>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_HSI2C6>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 439 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c6_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_7: i2c@14e10000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x14e10000 0x1000>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_HSI2C7>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 440 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c7_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_8: i2c@14e20000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x14e20000 0x1000>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_HSI2C8>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 441 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c8_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_12: i2c@14e30000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x14e30000 0x1000>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_HSI2C12>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 442 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c12_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_13: i2c@14e40000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x14e40000 0x1000>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_HSI2C13>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 443 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c13_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_14: i2c@14e50000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x14e50000 0x1000>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_HSI2C14>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 444 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c14_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_2: i2c@14e60000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x14e60000 0x1000>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_HSI2C2>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 437 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c2_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		hsi2c_3: i2c@14e70000 {
+			compatible = "samsung,exynos8890-hsi2c",
+				     "samsung,exynos8895-hsi2c";
+			reg = <0x14e70000 0x1000>;
+
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_HSI2C3>;
+			clock-names = "hsi2c";
+
+			interrupts = <GIC_SPI 438 IRQ_TYPE_LEVEL_HIGH>;
+
+			pinctrl-0 = <&hsi2c3_bus>;
+			pinctrl-names = "default";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		cmu_mscl: clock-controller@150d0000 {
+			compatible = "samsung,exynos8890-cmu-mscl";
+			reg = <0x150d0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_MSCL0_528>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_MSCL1_528>;
+			clock-names = "oscclk", "bus", "mscl1_528";
+			power-domains = <&pd_mscl>;
+			status = "disabled";
+		};
+
+		cmu_mfc: clock-controller@15280000 {
+			compatible = "samsung,exynos8890-cmu-mfc";
+			reg = <0x15280000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_MFC_600>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_PROMISE_INT>;
+			clock-names = "oscclk", "bus", "promise_int";
+			power-domains = <&pd_mfc>;
+			/*
+			 * The driver holds this controller resumed, and the
+			 * domain is not switched, until told otherwise
+			 * (clk_exynos8890.mfc_hold,
+			 * exynos_pm_domains.mfc_keep_on).
+			 */
+			status = "disabled";
+		};
+
+		/*
+		 * MFC v10.1 (video codec), Samsung's driver. The second
+		 * region is SYSREG_MFC (clock gating setup after power-on).
+		 * The clocks behind the first one are the tree above the
+		 * block, which the driver sets up at the first power-on:
+		 * the multiplexer in CMU_TOP and its 400 MHz source, the
+		 * multiplexer of the block and its source, the PCLK divider.
+		 */
+		mfc: codec@152e0000 {
+			compatible = "samsung,exynos8890-mfc";
+			reg = <0x152e0000 0x10000>, <0x152a0000 0x1000>;
+			interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mfc CLK_GOUT_MFC_ACLK_MFC>,
+				 <&cmu_top CLK_MOUT_TOP_ACLK_MFC_600>,
+				 <&cmu_top CLK_MOUT_TOP_SCLK_BUS1_PLL>,
+				 <&cmu_mfc CLK_MOUT_MFC_ACLK_MFC_600_USER>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_MFC_600>,
+				 <&cmu_mfc CLK_DOUT_MFC_PCLK_MFC_150>;
+			clock-names = "aclk_mfc", "top_mux", "top_parent",
+				      "user_mux", "user_parent", "pclk_div";
+			power-domains = <&pd_mfc>;
+			iommus = <&sysmmu_mfc_0>, <&sysmmu_mfc_1>;
+			status = "disabled";
+		};
+
+		usbdrd30: usb@15400000 {
+			compatible = "samsung,exynos8890-dwusb3",
+				     "samsung,exynos7-dwusb3";
+			ranges = <0x0 0x15400000 0x10000>;
+
+			clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_ACLK_USBDRD30>,
+				 <&cmu_fsys0 CLK_GOUT_FSYS0_SCLK_USBDRD30_SUSPEND_CLK>,
+				 <&cmu_fsys0 CLK_GOUT_FSYS0_ACLK_AXI_US_USBDRD30X_FSYS0X>;
+			clock-names = "usbdrd30", "usbdrd30_susp_clk",
+				      "usbdrd30_axius_clk";
+
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			status = "disabled";
+
+			usbdrd30_dwc3: usb@0 {
+				compatible = "snps,dwc3";
+				reg = <0x0 0x10000>;
+
+				clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_SCLK_USBDRD30_REF_CLK>;
+				clock-names = "ref";
+
+				interrupts = <GIC_SPI 213 IRQ_TYPE_LEVEL_HIGH>;
+
+				phys = <&usbdrd30_phy 0>;
+				phy-names = "usb2-phy";
+
+				/*
+				 * In USB 2.0 link power management (L1) the
+				 * device side only moves again when the host
+				 * sends something: data to the host waits for
+				 * the host's next transfer.
+				 */
+				snps,usb2-gadget-lpm-disable;
+
+				status = "disabled";
+			};
+		};
+
+		usbdrd30_phy: phy@15500000 {
+			compatible = "samsung,exynos8890-usbdrd-phy";
+			reg = <0x15500000 0x100>;
+			clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_PHYCLK_USBDRD30_UDRD30_PHYCLOCK>,
+				 <&oscclk>,
+				 <&cmu_fsys0 CLK_GOUT_FSYS0_PHYCLK_USBDRD30_UDRD30_PIPE_PCLK>;
+			clock-names = "phy", "ref", "pipe";
+			#phy-cells = <1>;
+			samsung,pmu-syscon = <&pmu_system_controller>;
+			status = "disabled";
+		};
+
+		ufs: ufs@155a0000 {
+			compatible = "samsung,exynos8890-ufs";
+			reg = <0x155a0000 0x100>,  /* 0: HCI standard */
+			      <0x155a0100 0x200>,  /* 1: Vendor specific */
+			      <0x155a1000 0x800>,  /* 2: UNIPRO */
+			      <0x155a2000 0x100>;  /* 3: UFS protector (secure) */
+			reg-names = "hci", "vs_hci", "unipro", "ufsp";
+			interrupts = <GIC_SPI 209 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_ACLK_UFS_LINK_EMBEDDED>,
+				 <&cmu_fsys0 CLK_GOUT_FSYS0_SCLK_UFSUNIPRO_EMBEDDED>,
+				 <&cmu_fsys0 CLK_GOUT_FSYS0_SCLK_UFSUNIPRO_EMBEDDED_CFG>;
+			clock-names = "core_clk", "sclk_unipro_main",
+				      "sclk_unipro_cfg";
+			freq-table-hz = <0 0>, <0 0>, <0 0>;
+			assigned-clocks =
+				<&cmu_fsys0 CLK_MOUT_FSYS0_SCLK_FSYS0_UFSUNIPRO_EMBEDDED_USER>,
+				<&cmu_fsys0 CLK_MOUT_FSYS0_SCLK_FSYS0_UFSUNIPRO_EMBEDDED_CFG_USER>;
+			assigned-clock-parents =
+				<&cmu_top CLK_GOUT_TOP_SCLK_FSYS0_UFSUNIPRO20>,
+				<&cmu_top CLK_GOUT_TOP_SCLK_FSYS0_UFSUNIPRO_CFG>;
+			pinctrl-0 = <&ufs_rst_n &ufs_refclk_out>;
+			pinctrl-names = "default";
+			phys = <&ufs_phy>;
+			phy-names = "ufs-phy";
+			status = "disabled";
+		};
+
+		ufs_phy: phy@155a1800 {
+			compatible = "samsung,exynos8890-ufs-phy";
+			reg = <0x155a1800 0x800>;
+			reg-names = "phy-pma";
+			clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_PHYCLK_UFS_TX0_SYMBOL>,
+				 <&cmu_fsys0 CLK_GOUT_FSYS0_PHYCLK_UFS_RX0_SYMBOL>;
+			clock-names = "tx0_symbol_clk", "rx0_symbol_clk";
+			assigned-clocks =
+				<&cmu_fsys0 CLK_MOUT_FSYS0_PHYCLK_UFS_TX0_SYMBOL_USER>,
+				<&cmu_fsys0 CLK_MOUT_FSYS0_PHYCLK_UFS_RX0_SYMBOL_USER>;
+			assigned-clock-parents =
+				<&cmu_fsys0 CLK_PHYCLK_UFS_TX0_SYMBOL_PHY>,
+				<&cmu_fsys0 CLK_PHYCLK_UFS_RX0_SYMBOL_PHY>;
+			#phy-cells = <0>;
+			samsung,pmu-syscon = <&pmu_system_controller>;
+			status = "disabled";
+		};
+
+		syscon_fsys1: syscon@15600000 {
+			compatible = "samsung,exynos8890-fsys1-sysreg", "syscon";
+			reg = <0x15600000 0x2000>;
+			clocks = <&cmu_fsys1 CLK_GOUT_FSYS1_PCLK_SYSREG_FSYS1>;
+		};
+
+		pcie_phy: pcie-phy@15630000 {
+			compatible = "samsung,exynos8890-pcie-phy";
+			reg = <0x15630000 0x1000>;
+			samsung,pmu-syscon = <&pmu_system_controller>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		pinctrl_fsys1: pinctrl@15690000 {
+			compatible = "samsung,exynos8890-pinctrl";
+			reg = <0x15690000 0x1000>;
+			clocks = <&cmu_fsys1 CLK_GOUT_FSYS1_PCLK_GPIO_FSYS1>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 202 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		cmu_fsys1: clock-controller@156e0000 {
+			compatible = "samsung,exynos8890-cmu-fsys1";
+			reg = <0x156e0000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_GOUT_TOP_ACLK_FSYS1_200>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_FSYS1_MMC2>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_FSYS1_UFSUNIPRO20>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_FSYS1_UFSUNIPRO_CFG>,
+				 <&cmu_top CLK_GOUT_TOP_SCLK_FSYS1_PCIE_PHY>,
+				 <&cmu_top CLK_FOUT_PCIE_PLL>;
+			clock-names = "oscclk", "200", "mmc2", "unipro20",
+				      "unipro_cfg", "pcie_phy", "pcie_pll";
+		};
+
+		mmc: mmc@15740000 {
+			compatible = "samsung,exynos8890-dw-mshc-smu",
+				     "samsung,exynos7-dw-mshc-smu";
+			reg = <0x15740000 0x2000>;
+
+			assigned-clocks = <&cmu_top CLK_DOUT_TOP_SCLK_FSYS1_MMC2>;
+			assigned-clock-rates = <800000000>;
+
+			clocks = <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_MMC2>,
+				 <&cmu_fsys1 CLK_GOUT_FSYS1_SCLK_MMC2>;
+			clock-names = "biu", "ciu";
+
+			fifo-depth = <64>;
+
+			interrupts = <GIC_SPI 201 IRQ_TYPE_LEVEL_HIGH>;
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		/*
+		 * First of the two PCIe controllers (the second one, at
+		 * 0x157b0000, is not described). In FSYS1, which the power
+		 * domain driver keeps as the boot loader left it: on.
+		 */
+		pcie: pcie@157a0000 {
+			compatible = "samsung,exynos8890-pcie";
+			reg = <0x157a0000 0x1000>, <0x15660000 0x1000>,
+			      <0x1c000000 0x1000>, <0x156f0000 0x128>;
+			reg-names = "dbi", "elbi", "config", "phy";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			#interrupt-cells = <1>;
+			device_type = "pci";
+			interrupts = <GIC_SPI 204 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-map-mask = <0 0 0 0>;
+			interrupt-map = <0 0 0 0 &gic GIC_SPI 204
+					 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_fsys1 CLK_GOUT_FSYS1_PCLK_PCIE_WIFI0>,
+				 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_PCIE_WIFI0_MSTR>,
+				 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_PCIE_WIFI0_SLV>,
+				 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_PCIE_WIFI0_DBI>,
+				 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_AHB2AXI_PCIE_WIFI0>,
+				 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_COMBO_PHY_PCS_PCLK_WIFI0>,
+				 <&cmu_fsys1 CLK_GOUT_FSYS1_PCLK_COMBO_PHY_WIFI0>,
+				 <&cmu_fsys1 CLK_MOUT_FSYS1_PHYCLK_PCIE_WIFI0_DIG_REFCLK_USER>,
+				 <&cmu_fsys1 CLK_MOUT_FSYS1_PHYCLK_PCIE_WIFI0_TX0_USER>,
+				 <&cmu_fsys1 CLK_MOUT_FSYS1_PHYCLK_PCIE_WIFI0_RX0_USER>;
+			clock-names = "pclk", "mstr", "slv", "dbi", "bridge",
+				      "pcs", "phy", "phy_refclk", "phy_tx0",
+				      "phy_rx0";
+			phys = <&pcie_phy>;
+			samsung,fsys-sysreg = <&syscon_fsys1>;
+			num-lanes = <1>;
+			/* the PHY is set up for 2.5 GT/s only */
+			max-link-speed = <1>;
+			bus-range = <0x00 0xff>;
+			ranges = <0x81000000 0 0	  0x1c001000 0 0x00010000>,
+				 <0x82000000 0 0x1c011000 0x1c011000 0 0x01feefff>;
+			status = "disabled";
+		};
+	};
+
+	/*
+	 * The sensors raise an interrupt at the trip points around the current
+	 * temperature.  The zones are still polled as well until the
+	 * interrupts have been seen working on a device; after that
+	 * polling-delay can go to 0 for the CPU zones.  The GPU and ISP
+	 * sensors only deliver data while their block is powered and need the
+	 * polling to get their thresholds set up once it is.
+	 */
+	thermal-zones {
+		mngs-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_mngs>;
+
+			/*
+			 * Two critical trips: at 100 C the kernel powers off
+			 * in an orderly way; the higher one is programmed into
+			 * the sensor as its hardware trip and cuts the power
+			 * without the kernel (115 C as in the stock device
+			 * tree).
+			 */
+			trips {
+				mngs_passive: trip-passive {
+					temperature = <76000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				mngs_critical: trip-critical {
+					temperature = <100000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+
+				mngs_hw_trip: trip-hardware {
+					temperature = <115000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&mngs_passive>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		apollo-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_apollo>;
+
+			/*
+			 * Two critical trips: at 100 C the kernel powers off
+			 * in an orderly way; the higher one is programmed into
+			 * the sensor as its hardware trip and cuts the power
+			 * without the kernel (115 C as in the stock device
+			 * tree).
+			 */
+			trips {
+				apollo_passive: trip-passive {
+					temperature = <76000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				apollo_critical: trip-critical {
+					temperature = <100000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+
+				apollo_hw_trip: trip-hardware {
+					temperature = <115000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&apollo_passive>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		gpu-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_gpu>;
+
+			/*
+			 * Two critical trips: at 100 C the kernel powers off
+			 * in an orderly way; the higher one is programmed into
+			 * the sensor as its hardware trip and cuts the power
+			 * without the kernel (115 C as in the stock device
+			 * tree).
+			 */
+			trips {
+				gpu_critical: trip-critical {
+					temperature = <100000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+
+				gpu_hw_trip: trip-hardware {
+					temperature = <115000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		isp-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_isp>;
+
+			/*
+			 * Same kernel limit as the other zones and no
+			 * hardware trip: this sensor has none in Samsung's
+			 * kernel either (samsung,no-hw-trip).  The stock table
+			 * for it only throttles the camera, at 96, 101, 106
+			 * and 110 C.
+			 */
+			trips {
+				isp_critical: trip-critical {
+					temperature = <100000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		/* Hypervisor Virtual Timer interrupt is not wired to GIC */
+		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(8) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 14 (GIC_CPU_MASK_SIMPLE(8) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 11 (GIC_CPU_MASK_SIMPLE(8) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 10 (GIC_CPU_MASK_SIMPLE(8) | IRQ_TYPE_LEVEL_LOW)>;
+		/*
+		 * Non-updatable, broken stock Samsung bootloader does not
+		 * configure CNTFRQ_EL0
+		 */
+		clock-frequency = <26000000>;
+	};
+};
+
+#include "exynos8890-pinctrl.dtsi"
+#include "arm/samsung/exynos-syscon-restart.dtsi"

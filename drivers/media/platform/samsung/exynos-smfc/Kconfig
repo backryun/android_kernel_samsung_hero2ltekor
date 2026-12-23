@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_EXYNOS_SMFC
+	tristate "Samsung Exynos SMFC hardware JPEG (Samsung's driver)"
+	depends on V4L_MEM2MEM_DRIVERS
+	depends on VIDEO_DEV
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_DMA_CONTIG
+	help
+	  Samsung's driver for the Still MFC (hardware JPEG codec) of the
+	  Exynos 8890, taken from the vendor kernel and adapted. It keeps the
+	  interface libhwjpeg of Android expects: /dev/video12, Samsung's
+	  controls and capability bits. Compression only.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called exynos-smfc.

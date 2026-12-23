@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config EXYNOS_DECON_8890
+	bool "Samsung Exynos 8890 DECON frame buffer (Galaxy S7 edge)"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on ARM64 || COMPILE_TEST
+	depends on FB && OF && COMMON_CLK
+	depends on ION
+	depends on BACKLIGHT_CLASS_DEVICE && LCD_CLASS_DEVICE
+	select FB_SYSMEM_HELPERS
+	select APERTURE_HELPERS
+	select SYNC_FILE
+	select MFD_SYSCON
+	select EXYNOS_MIPI_DSI
+	select EXYNOS_DECON_MDNIE_LITE
+	select PANEL_S6E3HF4_WQHD
+	select PANEL_AID_DIMMING
+	select SUPPORT_CROSS_DOWNLOAD
+	help
+	  Samsung's display stack for the Exynos 8890 as used in the Galaxy
+	  S7 edge: the DECON_F display controller as a frame buffer device
+	  with Samsung's window configuration ioctls (S3CFB_WIN_CONFIG, as
+	  the Exynos hardware composer uses them), the MIPI DSI master and
+	  the S6E3HF4/S6E3HA3/S6E3HA2 command mode panels.  Port of the
+	  driver in Samsung's 3.18 kernel.
+
+	  The driver takes the display over from the boot loader.  Without
+	  it the boot loader's picture stays usable through
+	  simple-framebuffer and EXYNOS8890_BOOTFB_TRIGGER, which must be
+	  disabled when this driver is enabled (both map DECON's registers).
+
+	  If unsure, say N.
+
+if EXYNOS_DECON_8890
+
+# The names below are the ones Samsung's sources test; they select what the
+# stock kernel of the S7 edge builds and are not meant to be changed.
+config EXYNOS_MIPI_DSI
+	bool
+
+config EXYNOS_DECON_MDNIE_LITE
+	bool
+
+config PANEL_S6E3HF4_WQHD
+	bool
+
+config PANEL_AID_DIMMING
+	bool
+
+config SUPPORT_CROSS_DOWNLOAD
+	bool
+
+endif

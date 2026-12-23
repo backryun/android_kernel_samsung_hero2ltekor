@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_EXYNOS_SCALER
+	tristate "Samsung Exynos MSCL scaler (Samsung's driver)"
+	depends on V4L_MEM2MEM_DRIVERS
+	depends on VIDEO_DEV
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on SYNC_FILE
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_DMA_CONTIG
+	select MEDIA_M2M1SHOT
+	help
+	  Samsung's driver for the memory-to-memory scaler (MSCL) of the
+	  Exynos 8890, taken from the vendor kernel and adapted. It keeps the
+	  interface libexynosscaler of Android expects: /dev/video50 and up,
+	  Samsung's formats and controls, fractional crop through
+	  VIDIOC_S_CROP and the fences of V4L2_BUF_FLAG_USE_SYNC.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called exynos-scaler.

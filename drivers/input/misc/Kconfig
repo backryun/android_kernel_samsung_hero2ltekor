@@ -271,6 +271,17 @@ config INPUT_MAX77693_HAPTIC
 	  To compile this driver as module, choose M here: the
 	  module will be called max77693-haptic.
 
+config INPUT_MAX77854_HAPTIC
+	tristate "Maxim MAX77854 haptic controller support"
+	depends on MFD_MAX77854 && PWM
+	select INPUT_FF_MEMLESS
+	help
+	  This option enables support for the motor driver of the Maxim
+	  MAX77854 (Galaxy S7) as a force-feedback input device.
+
+	  To compile this driver as module, choose M here: the
+	  module will be called max77854-haptic.
+
 config INPUT_MAX8925_ONKEY
 	tristate "MAX8925 ONKEY support"
 	depends on MFD_MAX8925
@@ -345,6 +356,19 @@ config INPUT_GPIO_DECODER
 
 	 To compile this driver as a module, choose M here: the module
 	 will be called gpio_decoder.
+
+config INPUT_SEC_HALL
+	tristate "Samsung hall sensors (flip cover)"
+	depends on GPIOLIB || COMPILE_TEST
+	select INPUT_SEC_CLASS
+	help
+	  Say Y here for the hall sensors of Samsung phones that detect a
+	  flip cover: input devices "hall" and "certify_hall" with
+	  Samsung's switch codes, and their state in
+	  /sys/class/sec/sec_key.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sec_hall.
 
 config INPUT_GPIO_VIBRA
 	tristate "GPIO vibrator support"

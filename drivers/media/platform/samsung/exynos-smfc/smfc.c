@@ -1,0 +1,854 @@
+/*
+ * Copyright (c) 2015 Samsung Electronics Co., Ltd.
+ *		http://www.samsung.com
+ *
+ * The main source file of Samsung Exynos SMFC Driver
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 as
+ * published by the Free Software Foundation.
+ */
+
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/platform_device.h>
+#include <linux/of.h>
+#include <linux/interrupt.h>
+#include <linux/clk.h>
+#include <linux/dma-buf.h>
+#include <linux/dma-mapping.h>
+#include <linux/pm_runtime.h>
+#include <linux/slab.h>
+#include <linux/mutex.h>
+
+#include <media/videobuf2-dma-contig.h>
+
+#include "smfc.h"
+
+static void smfc_clk_disable(struct smfc_dev *smfc)
+{
+	if (!IS_ERR(smfc->clk_gate)) {
+		clk_disable(smfc->clk_gate);
+		if (!IS_ERR(smfc->clk_gate2))
+			clk_disable(smfc->clk_gate2);
+	}
+}
+
+static irqreturn_t exynos_smfc_irq_handler(int irq, void *priv)
+{
+	struct smfc_dev *smfc = priv;
+	struct smfc_ctx *ctx = v4l2_m2m_get_curr_priv(smfc->m2mdev);
+	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
+	u32 streamsize, thumb_streamsize;
+
+	spin_lock(&smfc->flag_lock);
+
+	if (!!(smfc->flags & SMFC_DEV_TIMEDOUT)) {
+		/* The tieout handler does the rest */
+		dev_err(smfc->dev, "Interrupt occurred after timed-out.\n");
+		spin_unlock(&smfc->flag_lock);
+		return IRQ_HANDLED;
+	}
+
+	if (!(smfc->flags & SMFC_DEV_RUNNING)) {
+		spin_unlock(&smfc->flag_lock);
+		dev_err_ratelimited(smfc->dev,
+				    "Interrupt while H/W JPEG is idle\n");
+		return IRQ_NONE;
+	}
+
+	if (!!(smfc->flags & SMFC_DEV_OTF_EMUMODE))
+		timer_delete(&smfc->timer);
+	smfc->flags &= ~(SMFC_DEV_RUNNING | SMFC_DEV_OTF_EMUMODE);
+
+	spin_unlock(&smfc->flag_lock);
+
+	/* the clocks are on while a job runs */
+	streamsize = smfc_get_streamsize(smfc);
+	thumb_streamsize = smfc_get_2nd_streamsize(smfc);
+
+	if (!smfc_hwstatus_okay(smfc, ctx)) {
+		smfc_dump_registers(smfc);
+		state = VB2_BUF_STATE_ERROR;
+		smfc_hwconfigure_reset(smfc);
+	}
+
+	smfc_clk_disable(smfc);
+
+	/* ctx is NULL if streamoff is called before (de)compression finishes */
+	if (ctx) {
+		struct vb2_v4l2_buffer *vb;
+
+		vb = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
+		if (vb) {
+			vb2_set_plane_payload(&vb->vb2_buf, 0, streamsize);
+			if (!!(ctx->flags & SMFC_CTX_B2B_COMPRESS))
+				vb2_set_plane_payload(&vb->vb2_buf, 1,
+						      thumb_streamsize);
+			v4l2_m2m_buf_done(vb, state);
+		}
+
+		vb = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
+		if (vb)
+			v4l2_m2m_buf_done(vb, state);
+
+		v4l2_m2m_job_finish(smfc->m2mdev, ctx->fh.m2m_ctx);
+	} else {
+		dev_err(smfc->dev, "Spurious interrupt on H/W JPEG occurred\n");
+	}
+
+	return IRQ_HANDLED;
+}
+
+static void smfc_timedout_handler(struct timer_list *t)
+{
+	struct smfc_dev *smfc = timer_container_of(smfc, t, timer);
+	struct smfc_ctx *ctx;
+	unsigned long flags;
+
+	spin_lock_irqsave(&smfc->flag_lock, flags);
+	if (!(smfc->flags & SMFC_DEV_RUNNING)) {
+		/* Interrupt is occurred before timer handler is called */
+		spin_unlock_irqrestore(&smfc->flag_lock, flags);
+		return;
+	}
+
+	/* timer is enabled only when HWFC is enabled */
+	WARN_ON(!(smfc->flags & SMFC_DEV_OTF_EMUMODE));
+	smfc->flags |= SMFC_DEV_TIMEDOUT; /* indicate the timedout is handled */
+	smfc->flags &= ~(SMFC_DEV_RUNNING | SMFC_DEV_OTF_EMUMODE);
+	spin_unlock_irqrestore(&smfc->flag_lock, flags);
+
+	dev_err(smfc->dev, "=== TIMED-OUT! (1 sec.) =========================");
+	smfc_dump_registers(smfc);
+	smfc_hwconfigure_reset(smfc);
+
+	smfc_clk_disable(smfc);
+
+	ctx = v4l2_m2m_get_curr_priv(smfc->m2mdev);
+	if (ctx) {
+		v4l2_m2m_buf_done(v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx),
+							VB2_BUF_STATE_ERROR);
+		v4l2_m2m_buf_done(v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx),
+							VB2_BUF_STATE_ERROR);
+		v4l2_m2m_job_finish(smfc->m2mdev, ctx->fh.m2m_ctx);
+	}
+
+	spin_lock_irqsave(&smfc->flag_lock, flags);
+	smfc->flags &= ~SMFC_DEV_TIMEDOUT;
+	spin_unlock_irqrestore(&smfc->flag_lock, flags);
+}
+
+static int smfc_vb2_queue_setup(struct vb2_queue *vq,
+		unsigned int *num_buffers, unsigned int *num_planes,
+		unsigned int sizes[], struct device *alloc_devs[])
+{
+	struct smfc_ctx *ctx = vb2_get_drv_priv(vq);
+
+	if (smfc_is_compressed_type(ctx, vq->type)) {
+		/*
+		 * SMFC is able to stop compression if the target buffer is not
+		 * enough. Therefore, it is not required to configure larger
+		 * buffer for compression.
+		 */
+		sizes[0] = PAGE_SIZE;
+		*num_planes = 1;
+		if (!!(ctx->flags & SMFC_CTX_B2B_COMPRESS)) {
+			sizes[1] = PAGE_SIZE;
+			(*num_planes)++;
+		}
+	} else {
+		unsigned int i;
+		*num_planes = ctx->img_fmt->num_buffers;
+		for (i = 0; i < *num_planes; i++) {
+			sizes[i] = ctx->width * ctx->height;
+			sizes[i] = (sizes[i] * ctx->img_fmt->bpp_buf[i]) / 8;
+		}
+
+		if (!!(ctx->flags & SMFC_CTX_B2B_COMPRESS)) {
+			unsigned int idx;
+			for (i = 0; i < *num_planes; i++) {
+				idx = *num_planes + i;
+				sizes[idx] = ctx->thumb_width;
+				sizes[idx] *= ctx->thumb_height;
+				sizes[idx] *= ctx->img_fmt->bpp_buf[i];
+				sizes[idx] /= 8;
+			}
+
+			*num_planes *= 2;
+		}
+	}
+
+	return 0;
+}
+
+static int smfc_vb2_buf_prepare(struct vb2_buffer *vb)
+{
+	struct smfc_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
+	unsigned int i;
+
+	/* output buffers should have valid bytes_used */
+	if (V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type)) {
+		unsigned long payload = ctx->width * ctx->height;
+
+		for (i = 0; i < ctx->img_fmt->num_buffers; i++) {
+			unsigned long planebytes = payload;
+
+			planebytes *= ctx->img_fmt->bpp_buf[i];
+			planebytes /= 8;
+			if (vb2_get_plane_payload(vb, i) < planebytes) {
+				dev_err(ctx->smfc->dev,
+				"Too small payload[%u]=%lu (req:%lu)\n",
+				i, vb2_get_plane_payload(vb, i),
+				planebytes);
+				return -EINVAL;
+			}
+		}
+
+		return 0;
+	}
+
+	/*
+	 * capture payload of compression is configured
+	 * in exynos_smfc_irq_handler().
+	 */
+	for (i = 0; i < vb->num_planes; i++) {
+		struct dma_buf *dbuf = vb->planes[i].dbuf;
+		u32 offset = vb2_to_smfc_buffer(vb)->data_offset[i];
+
+		if (vb->memory != VB2_MEMORY_DMABUF)
+			continue;
+
+		if (offset >= dbuf->size) {
+			dev_err(ctx->smfc->dev,
+				"data_offset %u of plane %u beyond %zu bytes\n",
+				offset, i, dbuf->size);
+			return -EINVAL;
+		}
+
+		/*
+		 * The APP segments written by the CPU in front of the stream
+		 * go to memory before the H/W writes behind them (Samsung's
+		 * videobuf2-ion cleaned the buffer here).
+		 */
+		dma_buf_end_cpu_access(dbuf, DMA_BIDIRECTIONAL);
+	}
+
+	return 0;
+}
+
+static void smfc_vb2_buf_finish(struct vb2_buffer *vb)
+{
+	unsigned int i;
+
+	if (V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type) ||
+	    vb->memory != VB2_MEMORY_DMABUF)
+		return;
+
+	/* the CPU reads the stream the H/W wrote */
+	for (i = 0; i < vb->num_planes; i++)
+		dma_buf_begin_cpu_access(vb->planes[i].dbuf, DMA_BIDIRECTIONAL);
+}
+
+static void smfc_vb2_buf_queue(struct vb2_buffer *vb)
+{
+	struct smfc_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
+
+	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, to_vb2_v4l2_buffer(vb));
+}
+
+static void smfc_vb2_stop_streaming(struct vb2_queue *vq)
+{
+	struct vb2_v4l2_buffer *vb;
+	struct smfc_ctx *ctx = vb2_get_drv_priv(vq);
+
+	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
+		while ((vb = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx)))
+			v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
+	} else {
+		while ((vb = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx)))
+			v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
+	}
+}
+
+static const struct vb2_ops smfc_vb2_ops = {
+	.queue_setup	= smfc_vb2_queue_setup,
+	.buf_prepare	= smfc_vb2_buf_prepare,
+	.buf_finish	= smfc_vb2_buf_finish,
+	.buf_queue	= smfc_vb2_buf_queue,
+	.stop_streaming	= smfc_vb2_stop_streaming,
+};
+
+/*
+ * Both queues are mapped both ways: exynos-iommu maps read-only pages for
+ * DMA_TO_DEVICE, as for exynos-mfc and exynos-scaler.
+ */
+static int smfc_queue_init(void *priv, struct vb2_queue *src_vq,
+		      struct vb2_queue *dst_vq)
+{
+	struct smfc_ctx *ctx = priv;
+	int ret;
+
+	memset(src_vq, 0, sizeof(*src_vq));
+	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	src_vq->io_modes = VB2_MMAP | VB2_USERPTR | VB2_DMABUF;
+	src_vq->ops = &smfc_vb2_ops;
+	src_vq->mem_ops = &vb2_dma_contig_memops;
+	src_vq->drv_priv = ctx;
+	src_vq->buf_struct_size = sizeof(struct smfc_buffer);
+	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+	src_vq->bidirectional = 1;
+	src_vq->lock = &ctx->smfc->video_device_mutex;
+	src_vq->dev = ctx->smfc->dev;
+
+	ret = vb2_queue_init(src_vq);
+	if (ret)
+		return ret;
+
+	memset(dst_vq, 0, sizeof(*dst_vq));
+	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	dst_vq->io_modes = VB2_MMAP | VB2_USERPTR | VB2_DMABUF;
+	dst_vq->ops = &smfc_vb2_ops;
+	dst_vq->mem_ops = &vb2_dma_contig_memops;
+	dst_vq->drv_priv = ctx;
+	dst_vq->buf_struct_size = sizeof(struct smfc_buffer);
+	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+	dst_vq->bidirectional = 1;
+	dst_vq->lock = &ctx->smfc->video_device_mutex;
+	dst_vq->dev = ctx->smfc->dev;
+
+	return vb2_queue_init(dst_vq);
+}
+
+static int smfc_clk_prepare(struct smfc_dev *smfc)
+{
+	int ret;
+
+	if (IS_ERR(smfc->clk_gate))
+		return 0;
+
+	ret = clk_prepare(smfc->clk_gate);
+	if (ret)
+		return ret;
+
+	if (!IS_ERR(smfc->clk_gate2)) {
+		ret = clk_prepare(smfc->clk_gate2);
+		if (ret)
+			clk_unprepare(smfc->clk_gate);
+	}
+
+	return ret;
+}
+
+static void smfc_clk_unprepare(struct smfc_dev *smfc)
+{
+	if (!IS_ERR(smfc->clk_gate)) {
+		clk_unprepare(smfc->clk_gate);
+		if (!IS_ERR(smfc->clk_gate2))
+			clk_unprepare(smfc->clk_gate2);
+	}
+}
+
+/*
+ * The block stays powered while the node is open, so that the sysmmu (a
+ * runtime PM supplier of the device) is up whenever a job runs.
+ */
+static int exynos_smfc_open(struct file *filp)
+{
+	struct smfc_dev *smfc = video_drvdata(filp);
+	struct smfc_ctx *ctx;
+	int ret;
+
+	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+	if (!ctx)
+		return -ENOMEM;
+
+	ctx->smfc = smfc;
+
+	v4l2_fh_init(&ctx->fh, smfc->videodev);
+
+	ret = smfc_init_controls(smfc, &ctx->v4l2_ctrlhdlr);
+	if (ret)
+		goto err_control;
+
+	ctx->fh.ctrl_handler = &ctx->v4l2_ctrlhdlr;
+
+	ret = pm_runtime_resume_and_get(smfc->dev);
+	if (ret < 0) {
+		dev_err(smfc->dev, "Failed(%d) to enable power\n", ret);
+		goto err_pm;
+	}
+
+	ret = smfc_clk_prepare(smfc);
+	if (ret) {
+		dev_err(smfc->dev, "Failed(%d) to prepare gate clocks\n", ret);
+		goto err_clk;
+	}
+
+	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(smfc->m2mdev, ctx, smfc_queue_init);
+	if (IS_ERR(ctx->fh.m2m_ctx)) {
+		ret = PTR_ERR(ctx->fh.m2m_ctx);
+		dev_err(smfc->dev, "Failed(%d) to init m2m_ctx\n", ret);
+		goto err_m2m_ctx_init;
+	}
+
+	v4l2_fh_add(&ctx->fh, filp);
+
+	/*
+	 * default mode: compression
+	 * default image format: YUYV
+	 * default size: 16x8
+	 * default thumbnail size: 0x0 (back2back comp. not enabled)
+	 * default chroma subsampling for JPEG: YUV422
+	 * default quality factor for compression: 96
+	 * default quality factor of thumbnail for compression: 50
+	 */
+	ctx->img_fmt = SMFC_DEFAULT_OUTPUT_FORMAT;
+	ctx->width = SMFC_MIN_WIDTH << ctx->img_fmt->chroma_hfactor;
+	ctx->height = SMFC_MIN_HEIGHT << ctx->img_fmt->chroma_vfactor;
+	ctx->chroma_hfactor = ctx->img_fmt->chroma_hfactor;
+	ctx->chroma_vfactor = ctx->img_fmt->chroma_vfactor;
+	ctx->flags |= SMFC_CTX_COMPRESS;
+	ctx->quality_factor = 96;
+	ctx->restart_interval = 0;
+	ctx->thumb_quality_factor = 50;
+	ctx->enable_hwfc = 0;
+
+	return 0;
+err_m2m_ctx_init:
+	smfc_clk_unprepare(smfc);
+err_clk:
+	pm_runtime_put(smfc->dev);
+err_pm:
+	v4l2_ctrl_handler_free(&ctx->v4l2_ctrlhdlr);
+err_control:
+	v4l2_fh_exit(&ctx->fh);
+	kfree(ctx);
+	return ret;
+}
+
+static int exynos_smfc_release(struct file *filp)
+{
+	struct smfc_ctx *ctx = file_to_smfc_ctx(filp);
+	struct smfc_dev *smfc = ctx->smfc;
+
+	mutex_lock(&smfc->video_device_mutex);
+	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
+	mutex_unlock(&smfc->video_device_mutex);
+
+	v4l2_ctrl_handler_free(&ctx->v4l2_ctrlhdlr);
+	v4l2_fh_del(&ctx->fh, filp);
+	v4l2_fh_exit(&ctx->fh);
+
+	smfc_clk_unprepare(smfc);
+	pm_runtime_put(smfc->dev);
+
+	kfree(ctx);
+
+	return 0;
+}
+
+static const struct v4l2_file_operations smfc_v4l2_fops = {
+	.owner		= THIS_MODULE,
+	.open		= exynos_smfc_open,
+	.release	= exynos_smfc_release,
+	.poll		= v4l2_m2m_fop_poll,
+	.unlocked_ioctl	= video_ioctl2,
+	.mmap		= v4l2_m2m_fop_mmap,
+};
+
+static bool smfc_check_hwfc_configuration(struct smfc_ctx *ctx, bool hwfc_en)
+{
+	const struct smfc_image_format *fmt = ctx->img_fmt;
+	if (!(ctx->flags & SMFC_CTX_COMPRESS) || !hwfc_en)
+		return true;
+
+	if (fmt->chroma_hfactor == 2) {
+		/* YUV422 1-plane */
+		if ((fmt->chroma_vfactor == 1) && (fmt->num_planes == 1))
+			return true;
+		/* YUV420 2-plane */
+		if ((fmt->chroma_vfactor == 2) && (fmt->num_planes == 2))
+			return true;
+	}
+
+	dev_err(ctx->smfc->dev,
+		"HWFC is only available with YUV420-2p and YUV422-1p\n");
+
+	return false;
+}
+
+static void smfc_m2m_device_run(void *priv)
+{
+	struct smfc_ctx *ctx = priv;
+	unsigned long flags;
+	int ret = 0;
+	unsigned char chroma_hfactor = ctx->chroma_hfactor;
+	unsigned char chroma_vfactor = ctx->chroma_vfactor;
+	unsigned char restart_interval = ctx->restart_interval;
+	unsigned char quality_factor = ctx->quality_factor;
+	unsigned char thumb_quality_factor = ctx->thumb_quality_factor;
+	unsigned char enable_hwfc = ctx->enable_hwfc;
+
+	if (!IS_ERR(ctx->smfc->clk_gate)) {
+		ret = clk_enable(ctx->smfc->clk_gate);
+		if (!ret && !IS_ERR(ctx->smfc->clk_gate2)) {
+			ret = clk_enable(ctx->smfc->clk_gate2);
+			if (ret)
+				clk_disable(ctx->smfc->clk_gate);
+		}
+	}
+
+	if (ret < 0) {
+		dev_err(ctx->smfc->dev, "Failed to enable clocks\n");
+		goto err_clk;
+	}
+
+	if (!smfc_check_hwfc_configuration(ctx, !!enable_hwfc))
+		goto err_hwfc;
+
+	smfc_hwconfigure_reset(ctx->smfc);
+
+	smfc_hwconfigure_tables(ctx, quality_factor,
+				ctx->ctrl_qtbl2->p_cur.p_u8);
+	smfc_hwconfigure_image(ctx, chroma_hfactor, chroma_vfactor);
+	if (!!(ctx->flags & SMFC_CTX_B2B_COMPRESS)) {
+		smfc_hwconfigure_2nd_tables(ctx, thumb_quality_factor);
+		smfc_hwconfigure_2nd_image(ctx, !!enable_hwfc);
+	}
+
+	spin_lock_irqsave(&ctx->smfc->flag_lock, flags);
+	ctx->smfc->flags |= SMFC_DEV_RUNNING;
+	if (!!enable_hwfc)
+		ctx->smfc->flags |= SMFC_DEV_OTF_EMUMODE;
+	spin_unlock_irqrestore(&ctx->smfc->flag_lock, flags);
+
+	/*
+	 * SMFC internal timer is unavailable if HWFC is enabled
+	 * Therefore, S/W timer object is used to detect unexpected delay.
+	 */
+	if (!!enable_hwfc)
+		mod_timer(&ctx->smfc->timer, jiffies + HZ); /* 1 sec. */
+
+	ctx->ktime_beg = ktime_get();
+
+	smfc_hwconfigure_start(ctx, restart_interval, !!enable_hwfc);
+
+	return;
+err_hwfc:
+	smfc_clk_disable(ctx->smfc);
+err_clk:
+	v4l2_m2m_buf_done(
+		v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx), VB2_BUF_STATE_ERROR);
+	v4l2_m2m_buf_done(
+		v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx), VB2_BUF_STATE_ERROR);
+	/*
+	 * It is safe to call v4l2_m2m_job_finish() here because .device_run()
+	 * is called without any lock held
+	 */
+	v4l2_m2m_job_finish(ctx->smfc->m2mdev, ctx->fh.m2m_ctx);
+}
+
+static const struct v4l2_m2m_ops smfc_m2m_ops = {
+	.device_run	= smfc_m2m_device_run,
+};
+
+static int smfc_init_v4l2(struct device *dev, struct smfc_dev *smfc)
+{
+	int ret;
+	size_t str_len;
+
+	strscpy(smfc->v4l2_dev.name, "exynos-hwjpeg",
+		sizeof(smfc->v4l2_dev.name));
+
+	ret = v4l2_device_register(dev, &smfc->v4l2_dev);
+	if (ret) {
+		dev_err(dev, "Failed to register v4l2 device\n");
+		return ret;
+	}
+
+	smfc->videodev = video_device_alloc();
+	if (!smfc->videodev) {
+		dev_err(dev, "Failed to allocate video_device");
+		ret = -ENOMEM;
+		goto err_videodev_alloc;
+	}
+
+	str_len = sizeof(smfc->videodev->name);
+	if (smfc->device_id < 0) {
+		strscpy(smfc->videodev->name, MODULE_NAME, str_len);
+	} else {
+		scnprintf(smfc->videodev->name, str_len,
+			  "%s.%d", MODULE_NAME, smfc->device_id);
+	}
+
+	mutex_init(&smfc->video_device_mutex);
+
+	smfc->videodev->fops		= &smfc_v4l2_fops;
+	smfc->videodev->ioctl_ops	= &smfc_v4l2_ioctl_ops;
+	smfc->videodev->release		= video_device_release;
+	smfc->videodev->lock		= &smfc->video_device_mutex;
+	smfc->videodev->vfl_dir		= VFL_DIR_M2M;
+	smfc->videodev->v4l2_dev	= &smfc->v4l2_dev;
+	/*
+	 * libhwjpeg reads Samsung's V4L2_CAP_EXYNOS_JPEG_* bits from
+	 * device_caps of VIDIOC_QUERYCAP.
+	 */
+	smfc->videodev->device_caps	= V4L2_CAP_VIDEO_M2M_MPLANE |
+					  V4L2_CAP_STREAMING |
+					  smfc->devdata->device_caps;
+
+	video_set_drvdata(smfc->videodev, smfc);
+
+	smfc->m2mdev = v4l2_m2m_init(&smfc_m2m_ops);
+	if (IS_ERR(smfc->m2mdev)) {
+		ret = PTR_ERR(smfc->m2mdev);
+		dev_err(dev, "Failed(%d) to create v4l2_m2m_device\n", ret);
+		goto err_m2m_init;
+	}
+
+	/* libhwjpeg opens /dev/video12 */
+	ret = video_register_device(smfc->videodev, VFL_TYPE_VIDEO, 12);
+	if (ret < 0) {
+		dev_err(dev, "Failed(%d) to register video_device[%d]\n",
+			ret, 12);
+		goto err_register;
+	}
+
+	return 0;
+
+err_register:
+	v4l2_m2m_release(smfc->m2mdev);
+err_m2m_init:
+	video_device_release(smfc->videodev);
+err_videodev_alloc:
+	v4l2_device_unregister(&smfc->v4l2_dev);
+	return ret;
+}
+
+/*
+ * "gate" (ACLK) and the optional "gate2", as in Samsung's driver, and the
+ * block's user multiplexer "mux_user" that runtime resume turns to its
+ * CMU_TOP input "mux_src" (Samsung's power code did that whenever the gate
+ * was enabled). No clock rate is set.
+ */
+static int smfc_init_clock(struct device *dev, struct smfc_dev *smfc)
+{
+	smfc->clk_gate = devm_clk_get(dev, "gate");
+	if (IS_ERR(smfc->clk_gate)) {
+		if (PTR_ERR(smfc->clk_gate) != -ENOENT)
+			return dev_err_probe(dev, PTR_ERR(smfc->clk_gate),
+					     "Failed to get 'gate' clock\n");
+
+		dev_info(dev, "'gate' clock is note present\n");
+		smfc->clk_gate2 = ERR_PTR(-ENOENT);
+	} else {
+		smfc->clk_gate2 = devm_clk_get(dev, "gate2");
+		if (IS_ERR(smfc->clk_gate2) &&
+		    PTR_ERR(smfc->clk_gate2) != -ENOENT)
+			return dev_err_probe(dev, PTR_ERR(smfc->clk_gate2),
+					     "Failed to get 'gate2' clock\n");
+	}
+
+	smfc->clk_mux_user = devm_clk_get_optional(dev, "mux_user");
+	if (IS_ERR(smfc->clk_mux_user))
+		return dev_err_probe(dev, PTR_ERR(smfc->clk_mux_user),
+				     "Failed to get 'mux_user' clock\n");
+
+	smfc->clk_mux_src = devm_clk_get_optional(dev, "mux_src");
+	if (IS_ERR(smfc->clk_mux_src))
+		return dev_err_probe(dev, PTR_ERR(smfc->clk_mux_src),
+				     "Failed to get 'mux_src' clock\n");
+
+	return 0;
+}
+
+static int smfc_find_hw_version(struct device *dev, struct smfc_dev *smfc)
+{
+	int ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0) {
+		dev_err(dev, "Failed(%d) to get the local power\n", ret);
+		return ret;
+	}
+
+	if (!IS_ERR(smfc->clk_gate)) {
+		ret = clk_prepare_enable(smfc->clk_gate);
+		if (!ret && !IS_ERR(smfc->clk_gate2)) {
+			ret = clk_prepare_enable(smfc->clk_gate2);
+			if (ret)
+				clk_disable_unprepare(smfc->clk_gate);
+		}
+		if (ret) {
+			dev_err(dev, "Failed(%d) to get gate clocks\n", ret);
+			goto err_clk;
+		}
+	}
+
+	smfc->hwver = __raw_readl(smfc->reg + REG_IP_VERSION_NUMBER);
+	if (!IS_ERR(smfc->clk_gate)) {
+		clk_disable_unprepare(smfc->clk_gate);
+		if (!IS_ERR(smfc->clk_gate2))
+			clk_disable_unprepare(smfc->clk_gate2);
+	}
+
+err_clk:
+	pm_runtime_put(dev);
+
+	return ret;
+}
+
+static const struct smfc_device_data smfc_8890_data = {
+	.device_caps = V4L2_CAP_EXYNOS_JPEG_B2B_COMPRESSION
+			| V4L2_CAP_EXYNOS_JPEG_HWFC
+			| V4L2_CAP_EXYNOS_JPEG_NO_STREAMBASE_ALIGN
+			| V4L2_CAP_EXYNOS_JPEG_NO_IMAGEBASE_ALIGN
+			| V4L2_CAP_EXYNOS_JPEG_DMABUF_OFFSET,
+	.burstlenth_bits = 4, /* 16 bytes: 1 burst */
+};
+
+static const struct of_device_id exynos_smfc_match[] = {
+	{
+		.compatible = "samsung,exynos8890-jpeg",
+		.data = &smfc_8890_data,
+	},
+	{},
+};
+MODULE_DEVICE_TABLE(of, exynos_smfc_match);
+
+static int exynos_smfc_probe(struct platform_device *pdev)
+{
+	struct smfc_dev *smfc;
+	int irq;
+	int ret;
+
+	smfc = devm_kzalloc(&pdev->dev, sizeof(*smfc), GFP_KERNEL);
+	if (!smfc)
+		return -ENOMEM;
+
+	smfc->dev = &pdev->dev;
+	smfc->devdata = of_device_get_match_data(&pdev->dev);
+	spin_lock_init(&smfc->flag_lock);
+	timer_setup(&smfc->timer, smfc_timedout_handler, 0);
+
+	smfc->reg = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(smfc->reg))
+		return PTR_ERR(smfc->reg);
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return irq;
+
+	ret = devm_request_irq(&pdev->dev, irq, exynos_smfc_irq_handler,
+				0, dev_name(&pdev->dev), smfc);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				     "Failed to install IRQ handler\n");
+
+	ret = smfc_init_clock(&pdev->dev, smfc);
+	if (ret)
+		return ret;
+
+	/* The IOVA window of exynos-iommu on this SoC is 32 bits */
+	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				     "no usable DMA configuration\n");
+	dma_set_max_seg_size(&pdev->dev, UINT_MAX);
+	if (!device_iommu_mapped(&pdev->dev))
+		dev_warn(&pdev->dev, "no IOMMU: only contiguous buffers work\n");
+
+	smfc->device_id = of_alias_get_id(pdev->dev.of_node, "jpeg");
+	if (smfc->device_id < 0) {
+		dev_info(&pdev->dev,
+			"device ID is not declared: unique device\n");
+		smfc->device_id = -1;
+	}
+
+	platform_set_drvdata(pdev, smfc);
+
+	pm_runtime_enable(&pdev->dev);
+
+	ret = smfc_find_hw_version(&pdev->dev, smfc);
+	if (ret < 0)
+		goto err_pm;
+
+	ret = smfc_init_v4l2(&pdev->dev, smfc);
+	if (ret < 0)
+		goto err_pm;
+
+	dev_info(&pdev->dev, "Probed H/W Version: %02x.%02x.%04x, /dev/video%d\n",
+			(smfc->hwver >> 24) & 0xFF, (smfc->hwver >> 16) & 0xFF,
+			smfc->hwver & 0xFFFF, smfc->videodev->num);
+	return 0;
+
+err_pm:
+	pm_runtime_disable(&pdev->dev);
+	return ret;
+}
+
+static void exynos_smfc_remove(struct platform_device *pdev)
+{
+	struct smfc_dev *smfc = platform_get_drvdata(pdev);
+
+	video_unregister_device(smfc->videodev);
+	v4l2_m2m_release(smfc->m2mdev);
+	v4l2_device_unregister(&smfc->v4l2_dev);
+	timer_shutdown_sync(&smfc->timer);
+	pm_runtime_disable(&pdev->dev);
+}
+
+static int smfc_suspend(struct device *dev)
+{
+	struct smfc_dev *smfc = dev_get_drvdata(dev);
+
+	/* waits for the running job; the next one starts on resume */
+	v4l2_m2m_suspend(smfc->m2mdev);
+
+	return 0;
+}
+
+static int smfc_resume(struct device *dev)
+{
+	struct smfc_dev *smfc = dev_get_drvdata(dev);
+
+	v4l2_m2m_resume(smfc->m2mdev);
+
+	return 0;
+}
+
+static int smfc_runtime_resume(struct device *dev)
+{
+	struct smfc_dev *smfc = dev_get_drvdata(dev);
+	int ret;
+
+	if (!smfc->clk_mux_user || !smfc->clk_mux_src)
+		return 0;
+
+	ret = clk_set_parent(smfc->clk_mux_user, smfc->clk_mux_src);
+	if (ret)
+		dev_err(dev, "Failed(%d) to set up the multiplexer\n", ret);
+
+	return ret;
+}
+
+static const struct dev_pm_ops exynos_smfc_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(smfc_suspend, smfc_resume)
+	RUNTIME_PM_OPS(NULL, smfc_runtime_resume, NULL)
+};
+
+static struct platform_driver exynos_smfc_driver = {
+	.probe		= exynos_smfc_probe,
+	.remove		= exynos_smfc_remove,
+	.driver = {
+		.name	= MODULE_NAME,
+		.pm	= pm_ptr(&exynos_smfc_pm_ops),
+		.of_match_table = exynos_smfc_match,
+	}
+};
+
+module_platform_driver(exynos_smfc_driver);
+
+MODULE_AUTHOR("Cho KyongHo <pullip.cho@samsung.com>");
+MODULE_DESCRIPTION("Exynos Still MFC(JPEG) V4L2 Driver");
+MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("DMA_BUF");

@@ -48,10 +48,29 @@
 #define  LPASS_INTR_UART		BIT(1)
 #define  LPASS_INTR_SFR			BIT(0)
 
+/**
+ * struct exynos_lpass_variant - what differs between the SoCs
+ * @resets: bits of SFR_LPASS_CORE_SW_RESET to pulse when the block is
+ *	enabled, in this order
+ * @num_resets: number of entries in @resets
+ * @ca5_intr_mask: interrupt sources passed on to the audio processor
+ * @cpu_intr_mask: interrupt sources passed on to the application processor
+ * @keep_clocks: enable every clock of the node at probe and leave them
+ *	on until the driver is unbound
+ */
+struct exynos_lpass_variant {
+	const u32 *resets;
+	unsigned int num_resets;
+	u32 ca5_intr_mask;
+	u32 cpu_intr_mask;
+	bool keep_clocks;
+};
+
 struct exynos_lpass {
 	/* pointer to the LPASS TOP regmap */
 	struct regmap *top;
 	struct clk *sfr0_clk;
+	const struct exynos_lpass_variant *variant;
 };
 
 static void exynos_lpass_core_sw_reset(struct exynos_lpass *lpass, int mask)
@@ -71,20 +90,20 @@ static void exynos_lpass_core_sw_reset(struct exynos_lpass *lpass, int mask)
 
 static void exynos_lpass_enable(struct exynos_lpass *lpass)
 {
+	const struct exynos_lpass_variant *variant = lpass->variant;
+	unsigned int i;
+
 	clk_prepare_enable(lpass->sfr0_clk);
 
-	/* Unmask SFR, DMA and I2S interrupt */
+	/* Unmask the interrupt sources this SoC uses */
 	regmap_write(lpass->top, SFR_LPASS_INTR_CA5_MASK,
-		     LPASS_INTR_SFR | LPASS_INTR_DMA | LPASS_INTR_I2S);
+		     variant->ca5_intr_mask);
 
 	regmap_write(lpass->top, SFR_LPASS_INTR_CPU_MASK,
-		     LPASS_INTR_SFR | LPASS_INTR_DMA | LPASS_INTR_I2S |
-		     LPASS_INTR_UART);
+		     variant->cpu_intr_mask);
 
-	exynos_lpass_core_sw_reset(lpass, LPASS_I2S_SW_RESET);
-	exynos_lpass_core_sw_reset(lpass, LPASS_DMA_SW_RESET);
-	exynos_lpass_core_sw_reset(lpass, LPASS_MEM_SW_RESET);
-	exynos_lpass_core_sw_reset(lpass, LPASS_UART_SW_RESET);
+	for (i = 0; i < variant->num_resets; i++)
+		exynos_lpass_core_sw_reset(lpass, variant->resets[i]);
 }
 
 static void exynos_lpass_disable(struct exynos_lpass *lpass)
@@ -124,6 +143,10 @@ static int exynos_lpass_probe(struct platform_device *pdev)
 	if (!lpass)
 		return -ENOMEM;
 
+	lpass->variant = of_device_get_match_data(dev);
+	if (!lpass->variant)
+		return -EINVAL;
+
 	base_top = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base_top))
 		return PTR_ERR(base_top);
@@ -137,6 +160,15 @@ static int exynos_lpass_probe(struct platform_device *pdev)
 	if (IS_ERR(lpass->top)) {
 		dev_err(dev, "LPASS top regmap initialization failed\n");
 		return PTR_ERR(lpass->top);
+	}
+
+	if (lpass->variant->keep_clocks) {
+		struct clk_bulk_data *clks;
+
+		ret = devm_clk_bulk_get_all_enabled(dev, &clks);
+		if (ret < 0)
+			return dev_err_probe(dev, ret,
+					     "failed to enable the clocks\n");
 	}
 
 	platform_set_drvdata(pdev, lpass);
@@ -175,8 +207,58 @@ static const struct dev_pm_ops lpass_pm_ops = {
 				     pm_runtime_force_resume)
 };
 
+static const u32 exynos5433_lpass_resets[] = {
+	LPASS_I2S_SW_RESET,
+	LPASS_DMA_SW_RESET,
+	LPASS_MEM_SW_RESET,
+	LPASS_UART_SW_RESET,
+};
+
+static const struct exynos_lpass_variant exynos5433_lpass_variant = {
+	.resets		= exynos5433_lpass_resets,
+	.num_resets	= ARRAY_SIZE(exynos5433_lpass_resets),
+	.ca5_intr_mask	= LPASS_INTR_SFR | LPASS_INTR_DMA | LPASS_INTR_I2S,
+	.cpu_intr_mask	= LPASS_INTR_SFR | LPASS_INTR_DMA | LPASS_INTR_I2S |
+			  LPASS_INTR_UART,
+};
+
+/*
+ * Exynos 8890, after Samsung's kernel for the Galaxy S7 (lpass.c,
+ * lpass-exynos8890.c).  Samsung's kernel pulses the memory, I2S and DMA
+ * resets when it powers the block, passes only the SFR interrupt to the
+ * audio processor, and keeps every bus clock of the block running for as
+ * long as the block has power (its "gate_aud_common" clock group), which
+ * keep_clocks reproduces with the clocks named in the device tree.
+ *
+ * The I2S reset is bit 8, as on the Exynos 5433.  Samsung's lpass.h puts it
+ * at bit 7 (and PCM at bit 8) for this SoC, but on an SM-G935K the register
+ * reads 0xf07 after bit 7 has been written with 1: bit 7 does not exist,
+ * and the bits that do (0-2 and 8-11) are exactly those of the older SoCs.
+ */
+static const u32 exynos8890_lpass_resets[] = {
+	LPASS_MEM_SW_RESET,
+	LPASS_I2S_SW_RESET,
+	LPASS_DMA_SW_RESET,
+};
+
+static const struct exynos_lpass_variant exynos8890_lpass_variant = {
+	.resets		= exynos8890_lpass_resets,
+	.num_resets	= ARRAY_SIZE(exynos8890_lpass_resets),
+	.ca5_intr_mask	= LPASS_INTR_SFR,
+	.cpu_intr_mask	= LPASS_INTR_SFR | LPASS_INTR_DMA | LPASS_INTR_I2S |
+			  LPASS_INTR_PCM | LPASS_INTR_SLIMBUS |
+			  LPASS_INTR_UART,
+	.keep_clocks	= true,
+};
+
 static const struct of_device_id exynos_lpass_of_match[] = {
-	{ .compatible = "samsung,exynos5433-lpass" },
+	{
+		.compatible = "samsung,exynos5433-lpass",
+		.data = &exynos5433_lpass_variant,
+	}, {
+		.compatible = "samsung,exynos8890-lpass",
+		.data = &exynos8890_lpass_variant,
+	},
 	{ },
 };
 MODULE_DEVICE_TABLE(of, exynos_lpass_of_match);

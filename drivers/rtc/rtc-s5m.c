@@ -10,6 +10,9 @@
 #include <linux/module.h>
 #include <linux/i2c.h>
 #include <linux/bcd.h>
+#include <linux/bitfield.h>
+#include <linux/delay.h>
+#include <linux/of.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
 #include <linux/rtc.h>
@@ -18,6 +21,7 @@
 #include <linux/mfd/samsung/irq.h>
 #include <linux/mfd/samsung/rtc.h>
 #include <linux/mfd/samsung/s2mps14.h>
+#include <linux/mfd/samsung/s2mps16.h>
 
 /*
  * Maximum number of retries for checking changes in UDR field
@@ -58,6 +62,7 @@ enum {
  * S2MPS11/14 | WUDR       | RUDR      | WUDR + RUDR
  * S2MPS13    | WUDR       | RUDR      | WUDR + AUDR
  * S2MPS15    | WUDR       | RUDR      | AUDR
+ * S2MPS16    | WUDR       | RUDR      | AUDR (RUDR before reading an alarm too)
  */
 struct s5m_rtc_reg_config {
 	/* Number of registers used for setting time/alarm0/alarm1 */
@@ -85,6 +90,13 @@ struct s5m_rtc_reg_config {
 	unsigned int read_time_udr_mask;
 	unsigned int write_time_udr_mask;
 	unsigned int write_alarm_udr_mask;
+	/*
+	 * If not 0: every operation writes the UDR register with only its own
+	 * bit of this mask set and then waits 1 ms, as the vendor driver of
+	 * the chip does. Nothing is assumed about bits clearing themselves,
+	 * and a bit left over from an earlier operation can not repeat it.
+	 */
+	unsigned int udr_exclusive_mask;
 };
 
 /* Register map for S5M8767 */
@@ -160,6 +172,26 @@ static const struct s5m_rtc_reg_config s2mps15_rtc_regs = {
 	.write_alarm_udr_mask	= S2MPS15_RTC_AUDR_MASK,
 };
 
+/*
+ * Register map for S2MPS16, from Samsung's Galaxy S7 kernel (rtc-sec.c): the
+ * registers and the UDR bits of the S2MPS15.
+ */
+static const struct s5m_rtc_reg_config s2mps16_rtc_regs = {
+	.regs_count		= 7,
+	.time			= S2MPS_RTC_SEC,
+	.ctrl			= S2MPS_RTC_CTRL,
+	.alarm0			= S2MPS_ALARM0_SEC,
+	.alarm1			= S2MPS_ALARM1_SEC,
+	.udr_update		= S2MPS_RTC_UDR_CON,
+	.autoclear_udr_mask	= 0, /* Not used, see udr_exclusive_mask */
+	.read_time_udr_mask	= S2MPS_RTC_RUDR_MASK,
+	.write_time_udr_mask	= S2MPS15_RTC_WUDR_MASK,
+	.write_alarm_udr_mask	= S2MPS15_RTC_AUDR_MASK,
+	.udr_exclusive_mask	= S2MPS_RTC_RUDR_MASK | S2MPS15_RTC_WUDR_MASK |
+				  S2MPS16_RTC_FREEZE_MASK |
+				  S2MPS15_RTC_AUDR_MASK,
+};
+
 struct s5m_rtc_info {
 	struct device *dev;
 	struct sec_pmic_dev *s5m87xx;
@@ -168,6 +200,7 @@ struct s5m_rtc_info {
 	int irq;
 	enum sec_device_type device_type;
 	int rtc_24hr_mode;
+	bool wtsr_smpl_enabled;
 	const struct s5m_rtc_reg_config	*regs;
 };
 
@@ -243,6 +276,40 @@ static int s5m8767_wait_for_udr_update(struct s5m_rtc_info *info)
 	return ret;
 }
 
+/* One operation on a chip with udr_exclusive_mask, see there. */
+static int s5m_rtc_udr_exclusive(struct s5m_rtc_info *info, unsigned int op)
+{
+	int ret;
+
+	/* Not regmap_update_bits(): the write must happen even for no change */
+	ret = regmap_write_bits(info->regmap, info->regs->udr_update,
+				info->regs->udr_exclusive_mask, op);
+	if (ret < 0) {
+		dev_err(info->dev, "failed to write update reg(%d)\n", ret);
+		return ret;
+	}
+
+	usleep_range(1000, 1100);
+
+	return 0;
+}
+
+/* Alarm 0 registers, through the read buffer where the chip needs that. */
+static int s5m_rtc_read_alarm_regs(struct s5m_rtc_info *info, u8 *data)
+{
+	int ret;
+
+	if (info->regs->udr_exclusive_mask) {
+		ret = s5m_rtc_udr_exclusive(info,
+					    info->regs->read_time_udr_mask);
+		if (ret < 0)
+			return ret;
+	}
+
+	return regmap_bulk_read(info->regmap, info->regs->alarm0, data,
+				info->regs->regs_count);
+}
+
 static int s5m_check_pending_alarm_interrupt(struct s5m_rtc_info *info,
 					     struct rtc_wkalrm *alarm)
 {
@@ -262,6 +329,11 @@ static int s5m_check_pending_alarm_interrupt(struct s5m_rtc_info *info,
 				&val);
 		val &= S2MPS_ALARM0_STATUS;
 		break;
+	case S2MPS16X:
+		ret = regmap_read(info->s5m87xx->regmap_pmic, S2MPS16_REG_ST2,
+				  &val);
+		val &= S2MPS_ALARM0_STATUS;
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -279,6 +351,10 @@ static int s5m_check_pending_alarm_interrupt(struct s5m_rtc_info *info,
 static int s5m8767_rtc_set_time_reg(struct s5m_rtc_info *info)
 {
 	int ret;
+
+	if (info->regs->udr_exclusive_mask)
+		return s5m_rtc_udr_exclusive(info,
+					     info->regs->write_time_udr_mask);
 
 	ret = regmap_set_bits(info->regmap, info->regs->udr_update,
 			      info->regs->write_time_udr_mask);
@@ -304,6 +380,7 @@ static int s5m8767_rtc_set_alarm_reg(struct s5m_rtc_info *info)
 		break;
 	case S2MPG10:
 	case S2MPS15X:
+	case S2MPS16X:
 	case S2MPS14X:
 	case S2MPS13X:
 		/* No exceptions needed */
@@ -311,6 +388,10 @@ static int s5m8767_rtc_set_alarm_reg(struct s5m_rtc_info *info)
 	default:
 		return -EINVAL;
 	}
+
+	if (info->regs->udr_exclusive_mask)
+		return s5m_rtc_udr_exclusive(info,
+					     info->regs->write_alarm_udr_mask);
 
 	ret = regmap_update_bits(info->regmap, info->regs->udr_update,
 				 udr_mask, info->regs->write_alarm_udr_mask);
@@ -330,13 +411,43 @@ static int s5m8767_rtc_set_alarm_reg(struct s5m_rtc_info *info)
 	return ret;
 }
 
+/*
+ * The S2MPS16 is left as found at probe. If its RTC was not in binary 24 hour
+ * mode then (it lost power; the vendor driver sets a default time in that
+ * case), the mode is set here, before the first time or alarm is written.
+ */
+static int s5m_rtc_set_24hr_mode(struct s5m_rtc_info *info)
+{
+	int ret;
+
+	if (info->rtc_24hr_mode)
+		return 0;
+
+	ret = regmap_write(info->regmap, info->regs->ctrl, MODEL24_MASK);
+	if (ret < 0)
+		return ret;
+
+	ret = s5m8767_rtc_set_alarm_reg(info);
+	if (ret < 0)
+		return ret;
+
+	info->rtc_24hr_mode = 1;
+
+	return 0;
+}
+
 static int s5m_rtc_read_time(struct device *dev, struct rtc_time *tm)
 {
 	struct s5m_rtc_info *info = dev_get_drvdata(dev);
 	u8 data[RTC_MAX_NUM_TIME_REGS];
 	int ret;
 
-	if (info->regs->read_time_udr_mask) {
+	if (info->regs->udr_exclusive_mask) {
+		ret = s5m_rtc_udr_exclusive(info,
+					    info->regs->read_time_udr_mask);
+		if (ret)
+			return ret;
+	} else if (info->regs->read_time_udr_mask) {
 		ret = regmap_set_bits(info->regmap, info->regs->udr_update,
 				      info->regs->read_time_udr_mask);
 		if (ret) {
@@ -355,6 +466,7 @@ static int s5m_rtc_read_time(struct device *dev, struct rtc_time *tm)
 	case S5M8767X:
 	case S2MPG10:
 	case S2MPS15X:
+	case S2MPS16X:
 	case S2MPS14X:
 	case S2MPS13X:
 		s5m8767_data_to_tm(data, tm, info->rtc_24hr_mode);
@@ -375,10 +487,15 @@ static int s5m_rtc_set_time(struct device *dev, struct rtc_time *tm)
 	u8 data[RTC_MAX_NUM_TIME_REGS];
 	int ret = 0;
 
+	ret = s5m_rtc_set_24hr_mode(info);
+	if (ret < 0)
+		return ret;
+
 	switch (info->device_type) {
 	case S5M8767X:
 	case S2MPG10:
 	case S2MPS15X:
+	case S2MPS16X:
 	case S2MPS14X:
 	case S2MPS13X:
 		ret = s5m8767_tm_to_data(tm, data);
@@ -408,8 +525,7 @@ static int s5m_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 	u8 data[RTC_MAX_NUM_TIME_REGS];
 	int ret, i;
 
-	ret = regmap_bulk_read(info->regmap, info->regs->alarm0, data,
-			info->regs->regs_count);
+	ret = s5m_rtc_read_alarm_regs(info, data);
 	if (ret < 0)
 		return ret;
 
@@ -417,6 +533,7 @@ static int s5m_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 	case S5M8767X:
 	case S2MPG10:
 	case S2MPS15X:
+	case S2MPS16X:
 	case S2MPS14X:
 	case S2MPS13X:
 		s5m8767_data_to_tm(data, &alrm->time, info->rtc_24hr_mode);
@@ -444,8 +561,7 @@ static int s5m_rtc_stop_alarm(struct s5m_rtc_info *info)
 	int ret, i;
 	struct rtc_time tm;
 
-	ret = regmap_bulk_read(info->regmap, info->regs->alarm0, data,
-			info->regs->regs_count);
+	ret = s5m_rtc_read_alarm_regs(info, data);
 	if (ret < 0)
 		return ret;
 
@@ -456,6 +572,7 @@ static int s5m_rtc_stop_alarm(struct s5m_rtc_info *info)
 	case S5M8767X:
 	case S2MPG10:
 	case S2MPS15X:
+	case S2MPS16X:
 	case S2MPS14X:
 	case S2MPS13X:
 		for (i = 0; i < info->regs->regs_count; i++)
@@ -483,8 +600,7 @@ static int s5m_rtc_start_alarm(struct s5m_rtc_info *info)
 	u8 data[RTC_MAX_NUM_TIME_REGS];
 	struct rtc_time tm;
 
-	ret = regmap_bulk_read(info->regmap, info->regs->alarm0, data,
-			info->regs->regs_count);
+	ret = s5m_rtc_read_alarm_regs(info, data);
 	if (ret < 0)
 		return ret;
 
@@ -495,6 +611,7 @@ static int s5m_rtc_start_alarm(struct s5m_rtc_info *info)
 	case S5M8767X:
 	case S2MPG10:
 	case S2MPS15X:
+	case S2MPS16X:
 	case S2MPS14X:
 	case S2MPS13X:
 		data[RTC_SEC] |= ALARM_ENABLE_MASK;
@@ -529,10 +646,15 @@ static int s5m_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 	u8 data[RTC_MAX_NUM_TIME_REGS];
 	int ret;
 
+	ret = s5m_rtc_set_24hr_mode(info);
+	if (ret < 0)
+		return ret;
+
 	switch (info->device_type) {
 	case S5M8767X:
 	case S2MPG10:
 	case S2MPS15X:
+	case S2MPS16X:
 	case S2MPS14X:
 	case S2MPS13X:
 		s5m8767_tm_to_data(&alrm->time, data);
@@ -643,6 +765,103 @@ static int s5m8767_rtc_init_reg(struct s5m_rtc_info *info)
 	return ret;
 }
 
+/*
+ * WTSR restarts the phone when the PMIC loses PS_HOLD without having been told
+ * to power off, SMPL when the battery drops out for a moment. Samsung's kernel
+ * switches both on from its device tree and off again in its shutdown hook;
+ * the same here, and only when the device tree asks for it. The timer values
+ * are the raw register fields.
+ */
+static int s2mps16_rtc_init_wtsr_smpl(struct s5m_rtc_info *info)
+{
+	struct device_node *np = info->dev->parent->of_node;
+	unsigned int cur, val = 0;
+	u32 timer;
+	int ret;
+
+	if (!of_property_read_u32(np, "samsung,s2mps16-wtsr-timer", &timer)) {
+		if (!FIELD_FIT(S2MPS16_WTSRT_MASK, timer))
+			return -EINVAL;
+		val |= WTSR_ENABLE_MASK | FIELD_PREP(S2MPS16_WTSRT_MASK, timer);
+	}
+
+	if (!of_property_read_u32(np, "samsung,s2mps16-smpl-timer", &timer)) {
+		if (!FIELD_FIT(S2MPS16_SMPLT_MASK, timer))
+			return -EINVAL;
+		val |= SMPL_ENABLE_MASK | FIELD_PREP(S2MPS16_SMPLT_MASK, timer);
+	}
+
+	if (!val)
+		return 0;
+
+	ret = regmap_read(info->regmap, S2MPS_WTSR_SMPL_CNTL, &cur);
+	if (ret < 0)
+		return ret;
+
+	if (val != cur) {
+		ret = regmap_write(info->regmap, S2MPS_WTSR_SMPL_CNTL, val);
+		if (ret < 0)
+			return ret;
+
+		dev_info(info->dev, "WTSR/SMPL register 0x%02x -> 0x%02x\n",
+			 cur, val);
+	}
+
+	info->wtsr_smpl_enabled = true;
+
+	return 0;
+}
+
+/*
+ * The registers are read and reported. The only write is the one every read
+ * of the time starts with: the read buffer is latched first, as the vendor
+ * driver does before it looks at the control register.
+ */
+static int s2mps16_rtc_init_reg(struct s5m_rtc_info *info)
+{
+	unsigned int ctrl, wtsr_smpl, udr, cap_sel;
+	int ret;
+
+	ret = regmap_read(info->regmap, S2MPS_RTC_UDR_CON, &udr);
+	if (!ret)
+		ret = s5m_rtc_udr_exclusive(info,
+					    info->regs->read_time_udr_mask);
+	if (!ret)
+		ret = regmap_read(info->regmap, S2MPS_RTC_CTRL, &ctrl);
+	if (!ret)
+		ret = regmap_read(info->regmap, S2MPS_WTSR_SMPL_CNTL,
+				  &wtsr_smpl);
+	if (!ret)
+		ret = regmap_read(info->regmap, S2MPS_RSVD, &cap_sel);
+	if (ret < 0)
+		return dev_err_probe(info->dev, ret,
+				     "failed to read the RTC registers\n");
+
+	dev_info(info->dev,
+		 "S2MPS16 RTC: ctrl 0x%02x wtsr_smpl 0x%02x update 0x%02x cap_sel 0x%02x\n",
+		 ctrl, wtsr_smpl, udr, cap_sel);
+
+	if ((ctrl & (BCD_EN_MASK | MODEL24_MASK)) == MODEL24_MASK)
+		info->rtc_24hr_mode = 1;
+	else
+		dev_warn(info->dev,
+			 "not in binary 24 hour mode: the RTC lost power, its time is not valid\n");
+
+	return 0;
+}
+
+static void s5m_rtc_shutdown(struct platform_device *pdev)
+{
+	struct s5m_rtc_info *info = platform_get_drvdata(pdev);
+
+	if (!info || !info->wtsr_smpl_enabled)
+		return;
+
+	if (regmap_clear_bits(info->regmap, S2MPS_WTSR_SMPL_CNTL,
+			      WTSR_ENABLE_MASK | SMPL_ENABLE_MASK))
+		dev_err(info->dev, "failed to disable WTSR/SMPL\n");
+}
+
 static int s5m_rtc_restart_s2mpg10(struct sys_off_data *data)
 {
 	struct s5m_rtc_info *info = data->cb_data;
@@ -684,6 +903,11 @@ static int s5m_rtc_probe(struct platform_device *pdev)
 			regmap_cfg = &s2mps14_rtc_regmap_config;
 			info->regs = &s2mps15_rtc_regs;
 			alarm_irq = S2MPS14_IRQ_RTCA0;
+			break;
+		case S2MPS16X:
+			regmap_cfg = &s2mps14_rtc_regmap_config;
+			info->regs = &s2mps16_rtc_regs;
+			alarm_irq = S2MPS16_IRQ_RTCA0;
 			break;
 		case S2MPS14X:
 			regmap_cfg = &s2mps14_rtc_regmap_config;
@@ -740,7 +964,10 @@ static int s5m_rtc_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, info);
 
-	ret = s5m8767_rtc_init_reg(info);
+	if (device_type == S2MPS16X)
+		ret = s2mps16_rtc_init_reg(info);
+	else
+		ret = s5m8767_rtc_init_reg(info);
 	if (ret)
 		return ret;
 
@@ -782,7 +1009,19 @@ static int s5m_rtc_probe(struct platform_device *pdev)
 				       "Failed to register restart handler\n");
 	}
 
-	return devm_rtc_register_device(info->rtc_dev);
+	ret = devm_rtc_register_device(info->rtc_dev);
+	if (ret)
+		return ret;
+
+	/* Last, so that the shutdown hook exists once this is switched on */
+	if (device_type == S2MPS16X) {
+		ret = s2mps16_rtc_init_wtsr_smpl(info);
+		if (ret < 0)
+			return dev_err_probe(&pdev->dev, ret,
+					     "failed to set up WTSR/SMPL\n");
+	}
+
+	return 0;
 }
 
 #ifdef CONFIG_PM_SLEEP
@@ -817,6 +1056,7 @@ static const struct platform_device_id s5m_rtc_id[] = {
 	{ "s2mps13-rtc",	S2MPS13X },
 	{ "s2mps14-rtc",	S2MPS14X },
 	{ "s2mps15-rtc",	S2MPS15X },
+	{ "s2mps16-rtc",	S2MPS16X },
 	{ },
 };
 MODULE_DEVICE_TABLE(platform, s5m_rtc_id);
@@ -827,6 +1067,7 @@ static struct platform_driver s5m_rtc_driver = {
 		.pm	= &s5m_rtc_pm_ops,
 	},
 	.probe		= s5m_rtc_probe,
+	.shutdown	= s5m_rtc_shutdown,
 	.id_table	= s5m_rtc_id,
 };
 

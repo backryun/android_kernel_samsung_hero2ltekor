@@ -2692,8 +2692,12 @@ static struct dma_async_tx_descriptor *pl330_prep_dma_cyclic(
 	dma_addr_t dst;
 	dma_addr_t src;
 
-	if (len % period_len != 0)
+	if (len % period_len != 0) {
+		dev_err(pch->dmac->ddma.dev,
+			"%s: buffer of %zu bytes is not a whole number of %zu byte periods\n",
+			__func__, len, period_len);
 		return NULL;
+	}
 
 	if (!is_slave_direction(direction)) {
 		dev_err(pch->dmac->ddma.dev, "%s:%d Invalid dma direction\n",
@@ -2703,8 +2707,12 @@ static struct dma_async_tx_descriptor *pl330_prep_dma_cyclic(
 
 	pl330_config_write(chan, &pch->slave_config, direction);
 
-	if (!pl330_prep_slave_fifo(pch, direction))
+	if (!pl330_prep_slave_fifo(pch, direction)) {
+		dev_err(pch->dmac->ddma.dev,
+			"%s: cannot map the FIFO at %pa for direction %d\n",
+			__func__, &pch->fifo_addr, direction);
 		return NULL;
+	}
 
 	for (i = 0; i < len / period_len; i++) {
 		desc = pl330_get_desc(pch);

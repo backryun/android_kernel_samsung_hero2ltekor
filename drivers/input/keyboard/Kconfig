@@ -692,6 +692,18 @@ config KEYBOARD_TC3589X
 	  To compile this driver as a module, choose M here: the
 	  module will be called tc3589x-keypad.
 
+config KEYBOARD_ABOV_FT16XX_TOUCH
+	tristate "ABOV MC96FT16xx touch keys (Galaxy S7)"
+	depends on I2C
+	select INPUT_SEC_CLASS
+	help
+	  Say Y here for the capacitive recent and back keys of the Galaxy
+	  S7 and S7 edge and their LEDs, with /sys/class/sec/sec_touchkey
+	  as the LineageOS light and touch HALs use it.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called abov_touchkey.
+
 config KEYBOARD_TM2_TOUCHKEY
 	tristate "TM2 touchkey support"
 	depends on I2C

@@ -38,6 +38,10 @@ properties:
       stereo channels. Exynos7 I2S1 upgraded to 5.1 multichannel with
       slightly modified bit offsets.
 
+      samsung,exynos8890-i2s: the I2S of the Exynos 8890 audio block. As
+      samsung,exynos7-i2s, but the transfer mode field of the mode register
+      has to hold "transmit and receive" whichever direction is running.
+
       tesla,fsd-i2s: for 8/16/24bit stereo channel I2S for playback and
       capture, secondary FIFO using external DMA, s/w reset control,
       internal mux for root clock source with all root clock sampling
@@ -51,6 +55,7 @@ properties:
           - samsung,exynos5420-i2s
           - samsung,exynos7-i2s
           - samsung,exynos7-i2s1
+          - samsung,exynos8890-i2s
           - tesla,fsd-i2s
       - items:
           - enum:

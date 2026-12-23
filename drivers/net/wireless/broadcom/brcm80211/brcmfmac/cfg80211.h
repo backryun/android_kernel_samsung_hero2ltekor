@@ -316,6 +316,8 @@ struct brcmf_cfg80211_vif_event {
  * @nd_data_wait: wait queue to sync net detect data.
  * @nd_data_completed: completion for net detect data.
  * @nd_enabled: net detect enabled.
+ * @hostwake: suspended associated, without the firmware's wowl commands;
+ *	the host wake line wakes the system.
  */
 struct brcmf_cfg80211_wowl {
 	bool active;
@@ -325,6 +327,7 @@ struct brcmf_cfg80211_wowl {
 	wait_queue_head_t nd_data_wait;
 	bool nd_data_completed;
 	bool nd_enabled;
+	bool hostwake;
 };
 
 /**

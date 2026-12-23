@@ -2360,6 +2360,23 @@ config ARM64_DEBUG_PRIORITY_MASKING
 	  If unsure, say N
 endif # ARM64_PSEUDO_NMI
 
+config ARM64_TLB_CONFLICT_RETRY
+	bool "Retry after a TLB conflict abort (Samsung Mongoose M1)"
+	help
+	  The Mongoose M1 cores of the Exynos 8890 raise TLB conflict aborts
+	  for valid mappings. Samsung's kernel for this SoC answers them by
+	  invalidating the local TLB and retrying the access. Say Y to do the
+	  same; without it such an abort is fatal.
+
+config ARM64_REALIGN_IMAGE
+	bool "Move a misaligned kernel image to a 2 MiB boundary at boot"
+	depends on RELOCATABLE
+	help
+	  The Exynos 8890 boot loader of the Galaxy S7 loads the image at a
+	  randomised 4 KiB aligned address. The kernel only copes with some
+	  of those offsets. Say Y to let the image move itself to the next
+	  2 MiB boundary before anything else runs.
+
 config RELOCATABLE
 	bool "Build a relocatable kernel image" if EXPERT
 	select ARCH_HAS_RELR

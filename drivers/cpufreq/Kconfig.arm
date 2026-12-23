@@ -186,6 +186,21 @@ config ARM_S3C64XX_CPUFREQ
 
 	  If in doubt, say N.
 
+config ARM_EXYNOS8890_CPUFREQ
+	bool "Samsung Exynos 8890 CPU frequency and voltage scaling"
+	depends on ARCH_EXYNOS && ARM64
+	depends on EXYNOS8890_ECT && REGULATOR && THERMAL
+	default n
+	help
+	  Frequency and voltage scaling for both CPU clusters of the Exynos
+	  8890 with the levels and voltages of the boot loader's ECT for the
+	  ASV group of the chip.  It writes the CPU rails of the PMIC and the
+	  CPU clock controllers, so it does nothing at all unless the kernel
+	  command line has exynos8890_cpufreq.enable=1, and it needs the
+	  rail constraints of exynos8890-hero2ltekor-cpufreq.dts.
+
+	  If in doubt, say N.
+
 config ARM_S5PV210_CPUFREQ
 	bool "Samsung S5PV210 and S5PC110"
 	depends on CPU_S5PV210 || COMPILE_TEST

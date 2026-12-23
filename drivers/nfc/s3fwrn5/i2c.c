@@ -9,6 +9,8 @@
 #include <linux/clk.h>
 #include <linux/i2c.h>
 #include <linux/gpio.h>
+#include <linux/gpio/consumer.h>
+#include <linux/interrupt.h>
 #include <linux/delay.h>
 #include <linux/of_gpio.h>
 #include <linux/of_irq.h>
@@ -25,8 +27,87 @@ struct s3fwrn5_i2c_phy {
 	struct i2c_client *i2c_dev;
 	struct clk *clk;
 
+	/*
+	 * Boards on which the chip asks the host for its reference clock
+	 * through its clock request line, instead of gating the clock source
+	 * with that line in hardware.
+	 */
+	struct gpio_desc *gpio_clk_req;
+	int clk_req_irq;
+	struct mutex clk_lock;
+	bool clk_req_follow;
+	bool clk_on;
+
 	unsigned int irq_skip:1;
 };
+
+/* Give the chip the clock while it asks for it.  Called with clk_lock held. */
+static void s3fwrn5_i2c_clk_req_sync(struct s3fwrn5_i2c_phy *phy)
+{
+	bool req = gpiod_get_value_cansleep(phy->gpio_clk_req) > 0;
+
+	if (req == phy->clk_on)
+		return;
+
+	if (req) {
+		int ret = clk_prepare_enable(phy->clk);
+
+		if (ret) {
+			dev_err(&phy->i2c_dev->dev,
+				"failed to enable clock: %d\n", ret);
+			return;
+		}
+	} else {
+		clk_disable_unprepare(phy->clk);
+	}
+
+	phy->clk_on = req;
+}
+
+static irqreturn_t s3fwrn5_i2c_clk_req_thread_fn(int irq, void *phy_id)
+{
+	struct s3fwrn5_i2c_phy *phy = phy_id;
+
+	mutex_lock(&phy->clk_lock);
+	if (phy->clk_req_follow)
+		s3fwrn5_i2c_clk_req_sync(phy);
+	mutex_unlock(&phy->clk_lock);
+
+	return IRQ_HANDLED;
+}
+
+/*
+ * The clock request line is only followed while the chip is powered.  When
+ * the chip is switched off the clock goes off with it.
+ */
+static void s3fwrn5_i2c_clk_req_ctrl(struct s3fwrn5_i2c_phy *phy, bool follow)
+{
+	if (!phy->gpio_clk_req || phy->clk_req_follow == follow)
+		return;
+
+	if (follow) {
+		mutex_lock(&phy->clk_lock);
+		phy->clk_req_follow = true;
+		enable_irq(phy->clk_req_irq);
+		/* The request may be older than the interrupt enable */
+		s3fwrn5_i2c_clk_req_sync(phy);
+		mutex_unlock(&phy->clk_lock);
+		return;
+	}
+
+	mutex_lock(&phy->clk_lock);
+	phy->clk_req_follow = false;
+	mutex_unlock(&phy->clk_lock);
+
+	disable_irq(phy->clk_req_irq);
+
+	mutex_lock(&phy->clk_lock);
+	if (phy->clk_on) {
+		clk_disable_unprepare(phy->clk);
+		phy->clk_on = false;
+	}
+	mutex_unlock(&phy->clk_lock);
+}
 
 static void s3fwrn5_i2c_set_mode(void *phy_id, enum s3fwrn5_mode mode)
 {
@@ -38,6 +119,8 @@ static void s3fwrn5_i2c_set_mode(void *phy_id, enum s3fwrn5_mode mode)
 		goto out;
 
 	phy->irq_skip = true;
+
+	s3fwrn5_i2c_clk_req_ctrl(phy, mode != S3FWRN5_MODE_COLD);
 
 out:
 	mutex_unlock(&phy->common.mutex);
@@ -213,11 +296,44 @@ static int s3fwrn5_i2c_probe(struct i2c_client *client)
 	 * Depending on the hardware configuration this could be an always-on
 	 * oscillator or some external clock that must be explicitly enabled.
 	 * Make sure the clock is running before starting S3FWRN5.
+	 *
+	 * With a clock request line described the clock is not left running:
+	 * it is switched on and off as the chip asks for it, see
+	 * s3fwrn5_i2c_clk_req_ctrl().
 	 */
-	phy->clk = devm_clk_get_optional_enabled(&client->dev, NULL);
+	mutex_init(&phy->clk_lock);
+	phy->gpio_clk_req = devm_gpiod_get_optional(&client->dev, "clk-req",
+						    GPIOD_IN);
+	if (IS_ERR(phy->gpio_clk_req))
+		return dev_err_probe(&client->dev, PTR_ERR(phy->gpio_clk_req),
+				     "failed to get clock request GPIO\n");
+
+	if (phy->gpio_clk_req)
+		phy->clk = devm_clk_get_optional(&client->dev, NULL);
+	else
+		phy->clk = devm_clk_get_optional_enabled(&client->dev, NULL);
 	if (IS_ERR(phy->clk))
 		return dev_err_probe(&client->dev, PTR_ERR(phy->clk),
 				     "failed to get clock\n");
+
+	if (phy->gpio_clk_req) {
+		ret = gpiod_to_irq(phy->gpio_clk_req);
+		if (ret < 0)
+			return dev_err_probe(&client->dev, ret,
+					     "no interrupt for the clock request GPIO\n");
+		phy->clk_req_irq = ret;
+
+		ret = devm_request_threaded_irq(&client->dev, phy->clk_req_irq,
+						NULL,
+						s3fwrn5_i2c_clk_req_thread_fn,
+						IRQF_TRIGGER_RISING |
+						IRQF_TRIGGER_FALLING |
+						IRQF_ONESHOT | IRQF_NO_AUTOEN,
+						"s3fwrn5_clk_req", phy);
+		if (ret)
+			return dev_err_probe(&client->dev, ret,
+					     "failed to request the clock request interrupt\n");
+	}
 
 	ret = s3fwrn5_probe(&phy->common.ndev, phy, &phy->i2c_dev->dev,
 			    &i2c_phy_ops);

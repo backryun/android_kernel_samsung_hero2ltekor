@@ -2,6 +2,7 @@
 #include <linux/ftrace.h>
 #include <linux/percpu.h>
 #include <linux/slab.h>
+#include <linux/soc/samsung/exynos8890-cpupm.h>
 #include <linux/uaccess.h>
 #include <linux/pgtable.h>
 #include <linux/cpuidle.h>
@@ -140,8 +141,15 @@ int cpu_suspend(unsigned long arg, int (*fn)(unsigned long))
 	ct_cpuidle_enter();
 
 	if (__cpu_suspend_enter(&state)) {
-		/* Call the suspend finisher */
-		ret = fn(arg);
+		/*
+		 * Call the suspend finisher.  The Exynos 8890 wants its PMU
+		 * told first, and a TLB flush if the finisher comes back.
+		 */
+		ret = exynos8890_cpupm_enter();
+		if (!ret) {
+			ret = fn(arg);
+			exynos8890_cpupm_abort();
+		}
 
 		/*
 		 * Never gets here, unless the suspend finisher fails.

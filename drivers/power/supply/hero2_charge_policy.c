@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Samsung Galaxy S7 (hero): when charging has to stop or slow down
+ *
+ * The decisions of Samsung's drivers/battery/sec_battery.c (SM-G935 3.18
+ * kernel) that take charging back, as a function of what is measured:
+ *
+ *  - sec_bat_temperature_check(): off at 50 C and above until back at 45 C,
+ *    off at 0 C and below until back at 5 C;
+ *  - sec_bat_swelling_check(), sec_bat_swelling_fullcharged_check(): at
+ *    41 C and above or 10 C and below ("swelling mode") charging stops and
+ *    resumes only below 4.0 V, then with a float voltage of 4.15 V and a
+ *    reduced current until the charger reports full; left between 15 C and
+ *    39 C.  At 15 C and below the current is reduced until 20 C;
+ *  - sec_bat_calculate_safety_time(), sec_bat_time_management(): three hours
+ *    of charging at 2600 mA, longer in proportion at a lower current; off
+ *    after that until the cable is pulled.
+ *
+ * Nothing there ever asks for more than the caller's normal values: the
+ * output is "charging allowed or not" and upper limits.
+ *
+ * Separate from that, at the end of the file: Samsung's input and charge
+ * currents by the kind of cable.
+ *
+ * Left out: Samsung switches the buck converter off at 80 C (the phone then
+ * runs from the battery; here that is the 50 C stop), stops the time while
+ * the screen is on, and lowers the top-off current in swelling mode.
+ */
+
+#include "hero2_charge_policy.h"
+
+#define HERO2_BUDGET	((long long)HERO2_TIME_S * HERO2_TIME_STANDARD_MA)
+
+void hero2_policy_init(struct hero2_policy *p)
+{
+	p->zone = HERO2_ZONE_NORMAL;
+	p->swelling = false;
+	p->swell_charging = false;
+	p->swell_cold = false;
+	p->cool = false;
+	p->expired = false;
+	p->no_temp = 0;
+	p->discharge = 0;
+	p->budget = HERO2_BUDGET;
+}
+
+/* sec_bat_temperature_check(), with battery,temp_check_count = <1> */
+static void hero2_policy_zone(struct hero2_policy *p, int temp)
+{
+	if (temp >= HERO2_TEMP_HIGH) {
+		p->zone = HERO2_ZONE_OVERHEAT;
+	} else if (temp <= HERO2_TEMP_HIGH_RECOVERY &&
+		   temp >= HERO2_TEMP_LOW_RECOVERY) {
+		if (p->zone == HERO2_ZONE_NORMAL)
+			return;
+		p->zone = HERO2_ZONE_NORMAL;
+		/* recovered, but not far enough for a full charge */
+		if (temp >= HERO2_SWELL_HIGH_RECOVERY ||
+		    temp <= HERO2_SWELL_LOW_RECOVERY) {
+			p->swelling = true;
+			p->swell_charging = false;
+		}
+	} else if (temp <= HERO2_TEMP_LOW) {
+		p->zone = HERO2_ZONE_COLD;
+	}
+}
+
+/* sec_bat_swelling_check() and sec_bat_swelling_fullcharged_check() */
+static void hero2_policy_swelling(struct hero2_policy *p,
+				  const struct hero2_policy_input *in)
+{
+	bool entered = false, recharge = false;
+	int temp = in->temp;
+
+	if (!p->swelling) {
+		if (temp >= HERO2_SWELL_HIGH || temp <= HERO2_SWELL_LOW) {
+			p->swelling = true;
+			p->swell_charging = false;
+			p->swell_cold = temp <= HERO2_SWELL_LOW;
+			entered = true;
+		} else if (temp <= HERO2_COOL) {
+			p->cool = true;
+		} else if (temp >= HERO2_COOL_RECOVERY) {
+			p->cool = false;
+		}
+	}
+
+	if (!p->swelling)
+		return;
+
+	/* without a battery voltage Samsung's code changes nothing */
+	if (in->vbat_mv > 0) {
+		if (temp <= HERO2_SWELL_HIGH_RECOVERY &&
+		    temp >= HERO2_SWELL_LOW_RECOVERY) {
+			p->swelling = false;
+			p->swell_charging = false;
+			p->cool = temp <= HERO2_COOL ||
+				  (temp < HERO2_COOL_RECOVERY && p->swell_cold);
+			p->swell_cold = false;
+			return;
+		}
+
+		/*
+		 * Still in swelling mode, so the temperature is in one of
+		 * the two bands: the current limit follows the band it is
+		 * in now.  Samsung's code keeps the one of the entry; a
+		 * battery that went from hot to cold without a stop in
+		 * between would keep the higher current.
+		 */
+		p->swell_cold = temp <= HERO2_SWELL_LOW_RECOVERY;
+
+		if (p->swell_charging) {
+			if (in->full) {
+				p->swell_charging = false;
+				p->budget = HERO2_BUDGET;
+			}
+		} else if (in->vbat_mv < HERO2_SWELL_RECHARGE_MV) {
+			p->swell_charging = true;
+			recharge = true;
+		}
+	}
+
+	if (entered && !recharge)
+		p->budget = HERO2_BUDGET;
+}
+
+/*
+ * sec_bat_calculate_safety_time(): the current the time is counted with is
+ * the charge current, or what the input can deliver if that is less.
+ */
+static int hero2_policy_charge_ma(int cc_ma, int input_ma)
+{
+	long long input = (long long)input_ma * HERO2_INPUT_MV;
+	long long charge = (long long)cc_ma * HERO2_FLOAT_MV;
+
+	if (input > charge)
+		return cc_ma;
+
+	return (int)(input / HERO2_FLOAT_MV) * 9 / 10;
+}
+
+void hero2_policy_step(struct hero2_policy *p,
+		       const struct hero2_policy_input *in,
+		       struct hero2_policy_output *out)
+{
+	int cc_ma;
+
+	out->state = HERO2_POLICY_NORMAL;
+	out->charge = true;
+	out->cc_ma = 0;
+	out->cv_mv = 0;
+
+	/* Pulling the cable ends every state, also the expired time */
+	if (!in->charger) {
+		hero2_policy_init(p);
+		return;
+	}
+
+	if (!in->temp_valid) {
+		if (p->no_temp < HERO2_NO_TEMP_STEPS)
+			p->no_temp++;
+	} else {
+		p->no_temp = 0;
+		hero2_policy_zone(p, in->temp);
+		if (p->zone == HERO2_ZONE_NORMAL && !p->expired) {
+			hero2_policy_swelling(p, in);
+		} else {
+			/* not charging: Samsung's code leaves swelling mode */
+			p->swelling = false;
+			p->swell_charging = false;
+			p->swell_cold = false;
+			p->cool = false;
+		}
+	}
+
+	if (p->expired) {
+		out->state = HERO2_POLICY_TIMEOUT;
+		out->charge = false;
+	} else if (p->no_temp >= HERO2_NO_TEMP_STEPS) {
+		out->state = HERO2_POLICY_NO_TEMP;
+		out->charge = false;
+	} else if (p->zone == HERO2_ZONE_OVERHEAT) {
+		out->state = HERO2_POLICY_OVERHEAT;
+		out->charge = false;
+	} else if (p->zone == HERO2_ZONE_COLD) {
+		out->state = HERO2_POLICY_COLD;
+		out->charge = false;
+	} else if (p->swelling && !p->swell_charging) {
+		out->state = HERO2_POLICY_SWELLING_WAIT;
+		out->charge = false;
+	} else if (p->swelling) {
+		out->state = HERO2_POLICY_SWELLING;
+		out->cc_ma = p->swell_cold ? HERO2_SWELL_LOW_MA :
+					     HERO2_SWELL_HIGH_MA;
+		out->cv_mv = HERO2_SWELL_FLOAT_MV;
+	} else if (p->cool) {
+		out->state = HERO2_POLICY_COOL;
+		out->cc_ma = HERO2_SWELL_LOW_MA;
+	}
+
+	if (!out->charge || in->full)
+		return;
+
+	if (!in->discharging) {
+		p->discharge = 0;
+	} else if (++p->discharge >= HERO2_DISCHARGE_STEPS) {
+		p->discharge = 0;
+		p->budget = HERO2_BUDGET;
+		return;
+	}
+
+	cc_ma = in->cc_ma;
+	if (out->cc_ma && out->cc_ma < cc_ma)
+		cc_ma = out->cc_ma;
+
+	p->budget -= (long long)in->elapsed *
+		     hero2_policy_charge_ma(cc_ma, in->input_ma);
+	if (p->budget <= 0) {
+		p->budget = 0;
+		p->expired = true;
+		out->state = HERO2_POLICY_TIMEOUT;
+		out->charge = false;
+		out->cc_ma = 0;
+		out->cv_mv = 0;
+	}
+}
+
+/*
+ * Currents by cable: battery,input_current_limit and
+ * battery,fast_charging_current of the stock device tree, the rows USB (4),
+ * USB_CDP (6) and MAINS (3) of Samsung's enum power_supply_type.  What the
+ * MUIC cannot name is treated as a PC port; Samsung treats its charger
+ * types 4 to 6 as wall chargers (vps_chgtyp_to_dev()).
+ */
+static const struct {
+	int input;	/* uA */
+	int charge;
+} hero2_source_current[] = {
+	[HERO2_SOURCE_OTHER]	= {  500000,  800000 },
+	[HERO2_SOURCE_SDP]	= {  500000,  800000 },
+	[HERO2_SOURCE_CDP]	= { 1000000, 1000000 },
+	[HERO2_SOURCE_TA]	= { HERO2_INPUT_MAX_UA, HERO2_CHARGE_MAX_UA },
+};
+
+/*
+ * A wall charger gets battery,pre_afc_input_current for the first two
+ * seconds (sec_bat_set_charging_current(), sec_bat_afc_work()).
+ */
+#define HERO2_TA_FIRST_UA	1000000
+#define HERO2_TA_FIRST_MS	2000
+/* without a cable: CNFG_09 = 0x0f in max77854_chg_set_property() */
+#define HERO2_NO_CABLE_UA	500000
+/* REDUCE_CURRENT_STEP, MINIMUM_INPUT_CURRENT of Samsung's charger driver */
+#define HERO2_AICL_STEP_UA	100000
+#define HERO2_AICL_MIN_UA	300000
+
+/*
+ * The input current limit for a cable that has been there for @ms.
+ * @aicl: the charger reports that the input voltage gives way.  The limit
+ * then comes down by 100 mA per call, to 300 mA at the least, and stays
+ * down (the caller clears @aicl_drop when the cable changes):
+ * max77854_aicl_isr_work() without the interrupt.
+ */
+int hero2_source_input_ua(enum hero2_source source, long long ms, bool aicl,
+			  int *aicl_drop)
+{
+	int ua;
+
+	switch (source) {
+	case HERO2_SOURCE_OTHER:
+	case HERO2_SOURCE_SDP:
+	case HERO2_SOURCE_CDP:
+	case HERO2_SOURCE_TA:
+		ua = hero2_source_current[source].input;
+		break;
+	default:
+		return HERO2_NO_CABLE_UA;
+	}
+
+	if (source == HERO2_SOURCE_TA && ms < HERO2_TA_FIRST_MS)
+		ua = HERO2_TA_FIRST_UA;
+
+	if (aicl && ua - *aicl_drop > HERO2_AICL_MIN_UA)
+		*aicl_drop += HERO2_AICL_STEP_UA;
+	ua -= *aicl_drop;
+
+	return ua < HERO2_AICL_MIN_UA ? HERO2_AICL_MIN_UA : ua;
+}
+
+/* The charge current for a cable; 0: nothing to say */
+int hero2_source_charge_ua(enum hero2_source source)
+{
+	switch (source) {
+	case HERO2_SOURCE_OTHER:
+	case HERO2_SOURCE_SDP:
+	case HERO2_SOURCE_CDP:
+	case HERO2_SOURCE_TA:
+		return hero2_source_current[source].charge;
+	default:
+		return 0;
+	}
+}
+
+const char *hero2_policy_state_name(enum hero2_policy_state state)
+{
+	switch (state) {
+	case HERO2_POLICY_NORMAL:
+		return "normal";
+	case HERO2_POLICY_COOL:
+		return "cool";
+	case HERO2_POLICY_SWELLING:
+		return "swelling";
+	case HERO2_POLICY_SWELLING_WAIT:
+		return "swelling-wait";
+	case HERO2_POLICY_OVERHEAT:
+		return "overheat";
+	case HERO2_POLICY_COLD:
+		return "cold";
+	case HERO2_POLICY_NO_TEMP:
+		return "no-temperature";
+	case HERO2_POLICY_TIMEOUT:
+		return "timeout";
+	}
+
+	return "?";
+}

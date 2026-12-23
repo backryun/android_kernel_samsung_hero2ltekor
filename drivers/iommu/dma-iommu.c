@@ -1227,11 +1227,17 @@ dma_addr_t iommu_dma_map_phys(struct device *dev, phys_addr_t phys, size_t size,
 	 * If both the physical buffer start address and size are page aligned,
 	 * we don't need to use a bounce page.
 	 */
-	if (dev_use_swiotlb(dev, size, dir) &&
-	    iova_unaligned(iovad, phys, size)) {
-		if (attrs & DMA_ATTR_MMIO)
+	if (attrs & DMA_ATTR_MMIO) {
+		/*
+		 * A register cannot be bounced.  That only matters for an
+		 * untrusted device; the bounce for unaligned kmalloc() memory
+		 * does not concern a register at all.
+		 */
+		if (IS_ENABLED(CONFIG_SWIOTLB) && dev_is_untrusted(dev) &&
+		    iova_unaligned(iovad, phys, size))
 			return DMA_MAPPING_ERROR;
-
+	} else if (dev_use_swiotlb(dev, size, dir) &&
+		   iova_unaligned(iovad, phys, size)) {
 		phys = iommu_dma_map_swiotlb(dev, phys, size, dir, attrs);
 		if (phys == (phys_addr_t)DMA_MAPPING_ERROR)
 			return DMA_MAPPING_ERROR;

@@ -10,6 +10,9 @@
 
 #define	MAX98925_VERSION	0x51
 #define	MAX98925_VERSION1	0x80
+/* MAX98506: the same register map; its third revision is 0x80 as well */
+#define	MAX98506_VERSION	0x40
+#define	MAX98506_VERSION1	0x50
 #define MAX98925_VBAT_DATA		0x00
 #define MAX98925_VBST_DATA		0x01
 #define MAX98925_LIVE_STATUS0		0x02

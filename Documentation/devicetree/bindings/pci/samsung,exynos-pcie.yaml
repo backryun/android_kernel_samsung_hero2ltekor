@@ -11,44 +11,60 @@ maintainers:
   - Jaehoon Chung <jh80.chung@samsung.com>
 
 description: |+
-  Exynos5433 SoC PCIe host controller is based on the Synopsys DesignWare
-  PCIe IP and thus inherits all the common properties defined in
-  snps,dw-pcie.yaml.
-
-allOf:
-  - $ref: /schemas/pci/snps,dw-pcie.yaml#
+  Exynos5433 and Exynos8890 SoC PCIe host controllers are based on the
+  Synopsys DesignWare PCIe IP and thus inherit all the common properties
+  defined in snps,dw-pcie.yaml.
 
 properties:
   compatible:
-    const: samsung,exynos5433-pcie
+    enum:
+      - samsung,exynos5433-pcie
+      - samsung,exynos8890-pcie
 
   reg:
+    minItems: 3
     items:
       - description: Data Bus Interface (DBI) registers.
       - description: External Local Bus interface (ELBI) registers.
       - description: PCIe configuration space region.
+      - description: Physical Coding Sublayer (PCS) registers of the PHY.
 
   reg-names:
+    minItems: 3
     items:
       - const: dbi
       - const: elbi
       - const: config
+      - const: phy
 
   interrupts:
     maxItems: 1
 
   clocks:
-    items:
-      - description: PCIe bridge clock
-      - description: PCIe bus clock
+    minItems: 2
+    maxItems: 10
 
   clock-names:
-    items:
-      - const: pcie
-      - const: pcie_bus
+    minItems: 2
+    maxItems: 10
 
   phys:
     maxItems: 1
+
+  reset-gpios:
+    description: PERST# of the link.
+    maxItems: 1
+
+  samsung,fsys-sysreg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: phandle for the FSYS1 sysreg interface, which holds
+                 control bits of the PCIe PHY that are set between the
+                 resets of the controller.
+
+  vpcie3v3-supply:
+    description:
+      Phandle to a regulator that switches the power of the device behind
+      the link.
 
   vdd10-supply:
     description:
@@ -77,12 +93,79 @@ required:
   - bus-range
   - device_type
   - num-lanes
-  - num-viewport
   - clocks
   - clock-names
   - phys
-  - vdd10-supply
-  - vdd18-supply
+
+allOf:
+  - $ref: /schemas/pci/snps,dw-pcie.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: samsung,exynos5433-pcie
+    then:
+      properties:
+        reg:
+          maxItems: 3
+        reg-names:
+          maxItems: 3
+        clocks:
+          items:
+            - description: PCIe bridge clock
+            - description: PCIe bus clock
+        clock-names:
+          items:
+            - const: pcie
+            - const: pcie_bus
+        reset-gpios: false
+        samsung,fsys-sysreg: false
+      required:
+        - num-viewport
+        - vdd10-supply
+        - vdd18-supply
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: samsung,exynos8890-pcie
+    then:
+      properties:
+        reg:
+          minItems: 4
+        reg-names:
+          minItems: 4
+        clocks:
+          items:
+            - description: APB clock of the controller
+            - description: AXI master clock
+            - description: AXI slave clock
+            - description: AXI DBI clock
+            - description: Clock of the AHB to AXI bridge
+            - description: APB clock of the PCS
+            - description: APB clock of the PHY
+            - description: Reference clock out of the PHY, from the
+                           oscillator while disabled
+            - description: Transmit clock out of the PHY, from the
+                           oscillator while disabled
+            - description: Receive clock out of the PHY, from the
+                           oscillator while disabled
+        clock-names:
+          items:
+            - const: pclk
+            - const: mstr
+            - const: slv
+            - const: dbi
+            - const: bridge
+            - const: pcs
+            - const: phy
+            - const: phy_refclk
+            - const: phy_tx0
+            - const: phy_rx0
+        num-viewport: false
+      required:
+        - reset-gpios
+        - samsung,fsys-sysreg
 
 unevaluatedProperties: false
 

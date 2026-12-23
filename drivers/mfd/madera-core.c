@@ -364,7 +364,16 @@ static int __maybe_unused madera_runtime_suspend(struct device *dev)
 	return 0;
 }
 
+/*
+ * Without system sleep callbacks the PM core takes the device for one that
+ * has no PM callbacks at all, enables "smart suspend" for it and, when a
+ * child has to be resumed, marks it active in the noirq resume phase without
+ * calling madera_runtime_resume(). The next runtime suspend then disables a
+ * DCVDD that was never enabled ("unbalanced disables").
+ */
 const struct dev_pm_ops madera_pm_ops = {
+	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+				pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(madera_runtime_suspend,
 			   madera_runtime_resume,
 			   NULL)

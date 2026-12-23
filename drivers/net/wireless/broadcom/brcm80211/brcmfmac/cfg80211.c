@@ -4163,6 +4163,70 @@ static void brcmf_report_wowl_wakeind(struct wiphy *wiphy, struct brcmf_if *ifp)
 
 #endif /* CONFIG_PM */
 
+/*
+ * Suspend while associated with a firmware that has no "wowl" commands but
+ * a host wake line (bus->oob_wake).  The firmware keeps the association by
+ * itself; what is set here only keeps it from waking the host for nothing:
+ * of the received frames only the ones sent to this station alone are passed
+ * on (ARP and neighbour discovery are answered by the firmware's offload),
+ * and it listens to every third DTIM beacon only.
+ */
+#define BRCMF_HOSTWAKE_FILTER_ID	200
+#define BRCMF_HOSTWAKE_BCN_LI_DTIM	3
+
+static void brcmf_hostwake_suspend(struct brcmf_cfg80211_info *cfg,
+				   struct brcmf_if *ifp)
+{
+	struct brcmf_pub *drvr = cfg->pub;
+	struct brcmf_pkt_filter_enable_le enable;
+	struct brcmf_pkt_filter_le *filter;
+	u8 buf[offsetof(struct brcmf_pkt_filter_le,
+			u.pattern.mask_and_pattern) + 2] = {};
+	s32 err;
+
+	/* byte 0 of the destination address, bit 0 clear: not a group address */
+	filter = (struct brcmf_pkt_filter_le *)buf;
+	filter->id = cpu_to_le32(BRCMF_HOSTWAKE_FILTER_ID);
+	filter->u.pattern.size_bytes = cpu_to_le32(1);
+	filter->u.pattern.mask_and_pattern[0] = 0x01;
+
+	err = brcmf_fil_iovar_data_set(ifp, "pkt_filter_add", buf, sizeof(buf));
+	if (!err) {
+		enable.id = cpu_to_le32(BRCMF_HOSTWAKE_FILTER_ID);
+		enable.enable = cpu_to_le32(1);
+		err = brcmf_fil_iovar_data_set(ifp, "pkt_filter_enable",
+					       &enable, sizeof(enable));
+	}
+	/* 1: pass on what matches a filter, drop the rest */
+	if (!err)
+		err = brcmf_fil_iovar_int_set(ifp, "pkt_filter_mode", 1);
+	if (err)
+		bphy_err(drvr, "no receive filter for suspend (%d), group frames will wake the host\n",
+			 err);
+
+	err = brcmf_fil_iovar_int_set(ifp, "bcn_li_dtim",
+				      BRCMF_HOSTWAKE_BCN_LI_DTIM);
+	if (err)
+		brcmf_dbg(INFO, "bcn_li_dtim not set (%d)\n", err);
+
+	cfg->wowl.hostwake = true;
+}
+
+static void brcmf_hostwake_resume(struct brcmf_cfg80211_info *cfg,
+				  struct brcmf_if *ifp)
+{
+	struct brcmf_pkt_filter_enable_le enable;
+
+	enable.id = cpu_to_le32(BRCMF_HOSTWAKE_FILTER_ID);
+	enable.enable = cpu_to_le32(0);
+	brcmf_fil_iovar_data_set(ifp, "pkt_filter_enable", &enable,
+				 sizeof(enable));
+	brcmf_fil_iovar_int_set(ifp, "pkt_filter_delete",
+				BRCMF_HOSTWAKE_FILTER_ID);
+	brcmf_fil_iovar_int_set(ifp, "bcn_li_dtim", 0);
+	cfg->wowl.hostwake = false;
+}
+
 static s32 brcmf_cfg80211_resume(struct wiphy *wiphy)
 {
 	struct brcmf_cfg80211_info *cfg = wiphy_to_cfg(wiphy);
@@ -4170,6 +4234,9 @@ static s32 brcmf_cfg80211_resume(struct wiphy *wiphy)
 	struct brcmf_if *ifp = netdev_priv(ndev);
 
 	brcmf_dbg(TRACE, "Enter\n");
+
+	if (cfg->wowl.hostwake)
+		brcmf_hostwake_resume(cfg, ifp);
 
 	if (cfg->wowl.active) {
 		brcmf_report_wowl_wakeind(wiphy, ifp);
@@ -4289,6 +4356,11 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 	if (test_bit(BRCMF_SCAN_STATUS_BUSY, &cfg->scan_status))
 		brcmf_abort_scanning(cfg);
 
+	/* without wowl commands there is nothing to stay awake for unassociated */
+	if (wowl && !brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL) &&
+	    !test_bit(BRCMF_VIF_STATUS_CONNECTED, &ifp->vif->sme_state))
+		wowl = NULL;
+
 	if (wowl == NULL) {
 		brcmf_bus_wowl_config(cfg->pub->bus_if, false);
 		list_for_each_entry(vif, &cfg->vif_list, list) {
@@ -4310,7 +4382,10 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 
 	} else {
 		/* Configure WOWL parameters */
-		brcmf_configure_wowl(cfg, ifp, wowl);
+		if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL))
+			brcmf_configure_wowl(cfg, ifp, wowl);
+		else
+			brcmf_hostwake_suspend(cfg, ifp);
 
 		/* Prevent disassociation due to inactivity with keep-alive */
 		brcmf_keepalive_start(ifp, 30);
@@ -7603,6 +7678,13 @@ static const struct wiphy_wowlan_support brcmf_wowlan_support = {
 	.pattern_min_len = 1,
 	.max_pkt_offset = 1500,
 };
+
+/* no wowl commands in the firmware, but a host wake line: see
+ * brcmf_hostwake_suspend()
+ */
+static const struct wiphy_wowlan_support brcmf_wowlan_hostwake_support = {
+	.flags = WIPHY_WOWLAN_ANY | WIPHY_WOWLAN_DISCONNECT,
+};
 #endif
 
 static void brcmf_wiphy_wowl_params(struct wiphy *wiphy, struct brcmf_if *ifp)
@@ -7723,6 +7805,10 @@ static int brcmf_setup_wiphy(struct wiphy *wiphy, struct brcmf_if *ifp)
 
 	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL))
 		brcmf_wiphy_wowl_params(wiphy, ifp);
+#ifdef CONFIG_PM
+	else if (ifp->drvr->bus_if->oob_wake)
+		wiphy->wowlan = &brcmf_wowlan_hostwake_support;
+#endif
 	err = brcmf_fil_cmd_data_get(ifp, BRCMF_C_GET_BANDLIST, &bandlist,
 				     sizeof(bandlist));
 	if (err) {
@@ -8302,7 +8388,8 @@ static void brcmf_free_wiphy(struct wiphy *wiphy)
 		kfree(wiphy->bands[NL80211_BAND_5GHZ]);
 	}
 #if IS_ENABLED(CONFIG_PM)
-	if (wiphy->wowlan != &brcmf_wowlan_support)
+	if (wiphy->wowlan != &brcmf_wowlan_support &&
+	    wiphy->wowlan != &brcmf_wowlan_hostwake_support)
 		kfree(wiphy->wowlan);
 #endif
 }
