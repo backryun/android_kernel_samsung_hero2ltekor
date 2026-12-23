@@ -36,6 +36,7 @@
 #define HERO2_SWELL_LOW_MA		1080	/* swelling_low_temp_current */
 #define HERO2_FLOAT_MV			4350	/* chg_float_voltage */
 #define HERO2_TIME_S			10800	/* expired_time */
+#define HERO2_RECHARGE_TIME_S		5400	/* recharging_expired_time */
 #define HERO2_TIME_STANDARD_MA		2600	/* standard_curr */
 #define HERO2_INPUT_MV			5000	/* no 9 V adapters here */
 
@@ -68,6 +69,7 @@ struct hero2_policy {
 	bool swell_cold;
 	bool cool;
 	bool expired;
+	bool full;			/* at the last step */
 	unsigned int no_temp;
 	unsigned int discharge;
 	long long budget;		/* mA * s */
