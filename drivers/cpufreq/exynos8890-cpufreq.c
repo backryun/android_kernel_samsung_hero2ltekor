@@ -45,6 +45,7 @@
 #include <linux/cpufreq.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/energy_model.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/mfd/samsung/s2mps16.h>
@@ -152,6 +153,12 @@ struct x8890_desc {
 	unsigned int num_divs;
 	u16 top_mux, top_div, top_stat, top_gate;
 	u32 min_khz, max_khz;		/* what is offered */
+	/*
+	 * Dynamic power of one core, uW per MHz and V^2: POWER_COEFF_7P and
+	 * _15P of Samsung's exynos-mp-cpufreq.c get_power_value(), which
+	 * counts mW and (10 mV)^2 / 10^6, times ten.
+	 */
+	u32 power_coeff;
 };
 
 static const struct x8890_desc x8890_descs[EXYNOS8890_NR_CLUSTERS] = {
@@ -163,6 +170,7 @@ static const struct x8890_desc x8890_descs[EXYNOS8890_NR_CLUSTERS] = {
 		.top_mux = 0x0384, .top_div = 0x04f4, .top_stat = 0x0684,
 		.top_gate = 0x0994,
 		.min_khz = 442000, .max_khz = 1586000,
+		.power_coeff = 100,
 	},
 	[EXYNOS8890_MNGS] = {
 		.name = "mngs", .id = EXYNOS8890_MNGS,
@@ -172,6 +180,7 @@ static const struct x8890_desc x8890_descs[EXYNOS8890_NR_CLUSTERS] = {
 		.top_mux = 0x0380, .top_div = 0x04f0, .top_stat = 0x0680,
 		.top_gate = 0x0990,
 		.min_khz = 416000, .max_khz = 2288000,
+		.power_coeff = 680,
 	},
 };
 
@@ -628,6 +637,47 @@ static void x8890_cpu_exit(struct cpufreq_policy *policy)
 	}
 }
 
+/* Lowest level at or above *khz, for the energy model */
+static int x8890_active_power(struct device *dev, unsigned long *uw,
+			      unsigned long *khz)
+{
+	const struct cpufreq_frequency_table *pos, *best = NULL;
+	const struct x8890_cluster *c = NULL;
+	u64 mv;
+	int i;
+
+	for (i = 0; i < EXYNOS8890_NR_CLUSTERS; i++)
+		if (cpumask_test_cpu(dev->id, &x8890_clusters[i].cpus))
+			c = &x8890_clusters[i];
+	if (!c)
+		return -ENODEV;
+
+	cpufreq_for_each_valid_entry(pos, c->freq_table)
+		if (pos->frequency >= *khz &&
+		    (!best || pos->frequency < best->frequency))
+			best = pos;
+	if (!best)
+		return -EINVAL;
+
+	mv = c->ect->uv[best->driver_data] / 1000;
+	*khz = best->frequency;
+	*uw = div_u64(mv * mv * c->desc->power_coeff * (*khz / 1000), 1000000);
+
+	return 0;
+}
+
+static void x8890_register_em(struct cpufreq_policy *policy)
+{
+	struct em_data_callback cb = EM_DATA_CB(x8890_active_power);
+	const struct cpufreq_frequency_table *pos;
+	unsigned int n = 0;
+
+	cpufreq_for_each_valid_entry(pos, policy->freq_table)
+		n++;
+	em_dev_register_perf_domain(get_cpu_device(policy->cpu), n, &cb,
+				    policy->cpus, true);
+}
+
 static struct cpufreq_driver x8890_cpufreq_driver = {
 	.name		= "exynos8890",
 	.flags		= CPUFREQ_NEED_INITIAL_FREQ_CHECK |
@@ -637,6 +687,7 @@ static struct cpufreq_driver x8890_cpufreq_driver = {
 	.get		= x8890_get,
 	.init		= x8890_cpu_init,
 	.exit		= x8890_cpu_exit,
+	.register_em	= x8890_register_em,
 };
 
 /* exynos_cpufreq_tmu_notifier(), polled instead of notified */
