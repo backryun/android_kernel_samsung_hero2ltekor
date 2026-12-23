@@ -84,6 +84,7 @@ struct cam_level {
 	unsigned int n;
 	struct cam_level_clk c[ECT8890_MAX_CLOCKS];
 	struct clk *isp_pll;
+	struct clk_bulk_data hold[2];
 	u32 last_capped;	/* last request above the cap that was logged */
 };
 
@@ -93,6 +94,8 @@ struct cam_level {
 
 static struct cam_level cam_level = {
 	.lock = __MUTEX_INITIALIZER(cam_level.lock),
+	/* one clock of CMU_CAM0, one of CMU_CAM1 */
+	.hold = { { .id = "gate_csis0" }, { .id = "gate_mcuctl_isp" } },
 };
 
 /* The clocks, by the ECT's names in lower case ("top_mux_aclk_cam0_...") */
@@ -102,6 +105,7 @@ static int cam_level_get_clocks(struct device *dev, struct cam_level *cl)
 	char name[ECT8890_NAME_LEN], other[ECT8890_NAME_LEN];
 	unsigned int i, j;
 	char *p;
+	int ret;
 
 	t = exynos8890_ect_domain(CAM_LEVEL_DOMAIN);
 	if (!t) {
@@ -159,6 +163,10 @@ static int cam_level_get_clocks(struct device *dev, struct cam_level *cl)
 			PTR_ERR(cl->isp_pll));
 		return PTR_ERR(cl->isp_pll);
 	}
+
+	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(cl->hold), cl->hold);
+	if (ret)
+		return ret;
 
 	cl->t = t;
 	cl->ready = true;
@@ -590,9 +598,17 @@ int fimc_is_cam_level_request(struct device *dev, u32 khz)
 	struct cam_level *cl = &cam_level;
 	struct cam_level_state st;
 	char why[48];
+	bool held;
 	int ret;
 
 	mutex_lock(&cl->lock);
+	/*
+	 * Every clock that changes in CMU_TOP makes the clock core work out
+	 * the rates of its children in CAM0 and CAM1, each with a power-up
+	 * and power-down of the domain. Keep the two domains on meanwhile:
+	 * one of each instead of 15 to 18.
+	 */
+	held = cl->ready && !clk_bulk_prepare(ARRAY_SIZE(cl->hold), cl->hold);
 	ret = cam_level_plan(dev, cl, &st, khz);	/* 0: CAM_LEVEL_SLOWEST */
 	if (ret)
 		goto out;
@@ -619,6 +635,8 @@ int fimc_is_cam_level_request(struct device *dev, u32 khz)
 		snprintf(why, sizeof(why), "released: ");
 	ret = cam_level_apply(dev, cl, &st, why);
 out:
+	if (held)
+		clk_bulk_unprepare(ARRAY_SIZE(cl->hold), cl->hold);
 	mutex_unlock(&cl->lock);
 	return ret;
 }
