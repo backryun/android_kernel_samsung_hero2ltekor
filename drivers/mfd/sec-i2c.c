@@ -117,12 +117,23 @@ static const struct regmap_config s2mps15_regmap_config = {
 	.cache_type = REGCACHE_FLAT,
 };
 
-/* No cache: the modem and the boot loader's PWREN logic share this chip */
+/*
+ * The modem and the boot loader's PWREN logic share this chip, so read every
+ * register from it. The exceptions are the voltages of the CPU rails (BUCK2,
+ * BUCK3): only cpufreq writes them, and it does so many times a second.
+ */
+static bool s2mps16_volatile(struct device *dev, unsigned int reg)
+{
+	return reg != S2MPS16_REG_B2CTRL2 && reg != S2MPS16_REG_B3CTRL2;
+}
+
 static const struct regmap_config s2mps16_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 8,
 
 	.max_register = S2MPS16_REG_SQE_CTRL,
+	.volatile_reg = s2mps16_volatile,
+	.cache_type = REGCACHE_MAPLE,
 };
 
 static const struct regmap_config s2mpu02_regmap_config = {
