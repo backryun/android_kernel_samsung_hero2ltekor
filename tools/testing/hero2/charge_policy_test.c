@@ -271,6 +271,25 @@ static void test_time(void)
 	t = run_until_timeout(&p, 2100, 1800, 250, 100000);
 	CHECK(t == 15090, "after discharging: time up after %u s, want 15090", t);
 
+	/*
+	 * Full, eight hours of sleep without a step, then the charger starts
+	 * again by itself: the sleep does not count, and the new charge gets
+	 * the time of a recharge, 5400 s * 2600 / 1861 = 7544 s.
+	 */
+	hero2_policy_init(&p);
+	t = run_until_timeout(&p, 2100, 1800, 250, 12000);
+	CHECK(t == 0, "time up too early");
+	input(&in, 250, 4340, true);
+	hero2_policy_step(&p, &in, &out);
+	input(&in, 250, 4250, false);
+	in.input_ma = 1800;
+	in.elapsed = 8 * 3600;
+	hero2_policy_step(&p, &in, &out);
+	CHECK(out.state == HERO2_POLICY_NORMAL && out.charge,
+	      "recharge after a sleep: off");
+	t = run_until_timeout(&p, 2100, 1800, 250, 100000);
+	CHECK(t == 7550, "recharge: time up after %u s, want 7550", t);
+
 	/* no time passes while the charger is full or charging is off */
 	hero2_policy_init(&p);
 	for (t = 0; t < 100000; t += 10) {
@@ -283,7 +302,7 @@ static void test_time(void)
 		hero2_policy_step(&p, &in, &out);
 	}
 	CHECK(out.state == HERO2_POLICY_NORMAL &&
-	      p.budget == (long long)HERO2_TIME_S * HERO2_TIME_STANDARD_MA,
+	      p.budget == (long long)HERO2_RECHARGE_TIME_S * HERO2_TIME_STANDARD_MA,
 	      "time passed while not charging");
 }
 

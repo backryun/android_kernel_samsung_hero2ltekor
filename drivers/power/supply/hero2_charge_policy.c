@@ -30,6 +30,8 @@
 #include "hero2_charge_policy.h"
 
 #define HERO2_BUDGET	((long long)HERO2_TIME_S * HERO2_TIME_STANDARD_MA)
+#define HERO2_RECHARGE_BUDGET \
+	((long long)HERO2_RECHARGE_TIME_S * HERO2_TIME_STANDARD_MA)
 
 void hero2_policy_init(struct hero2_policy *p)
 {
@@ -39,6 +41,7 @@ void hero2_policy_init(struct hero2_policy *p)
 	p->swell_cold = false;
 	p->cool = false;
 	p->expired = false;
+	p->full = false;
 	p->no_temp = 0;
 	p->discharge = 0;
 	p->budget = HERO2_BUDGET;
@@ -198,8 +201,24 @@ void hero2_policy_step(struct hero2_policy *p,
 		out->cc_ma = HERO2_SWELL_LOW_MA;
 	}
 
-	if (!out->charge || in->full)
+	if (!out->charge)
 		return;
+
+	/*
+	 * The charger starts again by itself.  That is a new charge with a
+	 * time of its own, as in sec_bat_check_recharge().  The time since a
+	 * step that found it full does not count: the phone may have slept
+	 * for hours in between.
+	 */
+	if (in->full) {
+		p->full = true;
+		p->budget = HERO2_RECHARGE_BUDGET;
+		return;
+	}
+	if (p->full) {
+		p->full = false;
+		return;
+	}
 
 	if (!in->discharging) {
 		p->discharge = 0;
