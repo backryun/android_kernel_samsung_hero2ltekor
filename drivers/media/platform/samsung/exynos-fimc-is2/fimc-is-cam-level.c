@@ -598,17 +598,23 @@ int fimc_is_cam_level_request(struct device *dev, u32 khz)
 	struct cam_level *cl = &cam_level;
 	struct cam_level_state st;
 	char why[48];
-	bool held;
+	bool held = false;
 	int ret;
 
 	mutex_lock(&cl->lock);
+	if (!cl->ready) {
+		ret = cam_level_get_clocks(dev, cl);
+		if (ret)
+			goto out;
+	}
+
 	/*
 	 * Every clock that changes in CMU_TOP makes the clock core work out
 	 * the rates of its children in CAM0 and CAM1, each with a power-up
 	 * and power-down of the domain. Keep the two domains on meanwhile:
 	 * one of each instead of 15 to 18.
 	 */
-	held = cl->ready && !clk_bulk_prepare(ARRAY_SIZE(cl->hold), cl->hold);
+	held = !clk_bulk_prepare(ARRAY_SIZE(cl->hold), cl->hold);
 	ret = cam_level_plan(dev, cl, &st, khz);	/* 0: CAM_LEVEL_SLOWEST */
 	if (ret)
 		goto out;
