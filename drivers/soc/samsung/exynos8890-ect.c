@@ -54,7 +54,7 @@ static bool cluster_ok[EXYNOS8890_NR_CLUSTERS];
  * the voltage the boot loader left on the rail.
  */
 static const char * const domain_name[] = {
-	"dvfs_int", "dvfs_cam", "dvfs_disp",
+	"dvfs_int", "dvfs_cam", "dvfs_disp", "dvfs_g3d", "dvs_g3dm",
 };
 static struct exynos8890_domain_table domain[ARRAY_SIZE(domain_name)];
 static bool domain_ok[ARRAY_SIZE(domain_name)];
@@ -69,8 +69,8 @@ exynos8890_ect_cluster(enum exynos8890_cluster c)
 EXPORT_SYMBOL_GPL(exynos8890_ect_cluster);
 
 /*
- * The table of one voltage domain for this chip: "dvfs_int", "dvfs_cam" or
- * "dvfs_disp".  NULL if the ECT or the fuses could not be read.
+ * The table of one voltage domain for this chip, by its name in
+ * domain_name[].  NULL if the ECT or the fuses could not be read.
  */
 const struct exynos8890_domain_table *exynos8890_ect_domain(const char *name)
 {

@@ -631,6 +631,7 @@ int asv8890_table_version(const struct ect8890 *ect,
  * Which fuses and which SSA parameter table belong to an ECT voltage domain:
  * get_asv_group() and get_asv_voltage() of S5E8890-asv.c.  The camera
  * domain uses the display's group and SSA fuses there, and so does this.
+ * dvs_g3dm is the rail of the GPU's memories for each GPU level.
  * dvfs_mif is left out: Samsung adds a DRAM timing margin and clips its
  * table, which this parser does not reproduce.
  */
@@ -644,6 +645,7 @@ static const struct {
 	{ "dvfs_little", offsetof(struct asv8890_fuse, apollo), "apollo",
 	  "SSA_LITTLE" },
 	{ "dvfs_g3d", offsetof(struct asv8890_fuse, g3d), "g3d", "SSA_G3D" },
+	{ "dvs_g3dm", offsetof(struct asv8890_fuse, g3d), "g3d", "SSA_G3D" },
 	{ "dvfs_int", offsetof(struct asv8890_fuse, intr), "int", "SSA_INT" },
 	{ "dvfs_cam", offsetof(struct asv8890_fuse, disp), "disp", "SSA_CAM" },
 	{ "dvfs_disp", offsetof(struct asv8890_fuse, disp), "disp",
@@ -713,6 +715,12 @@ int asv8890_domain_table(const struct ect8890 *ect,
 		ssa0_off = ssa->cell[row * ssa->num_cols + 3];
 		for (i = 0; i < 8; i++)
 			ssa1[i] = ssa->cell[row * ssa->num_cols + 4 + i];
+	}
+	/* The GPU's memories have a floor from their own fuses instead of SSA0 */
+	if (!strcmp(name, "dvs_g3dm")) {
+		ssa0_base = 750000 +
+			    50000 * max(fuse->g3dm_vthr1, fuse->g3dm_vthr2);
+		ssa0_off = 0;
 	}
 
 	out->num_levels = asv->num_levels;
