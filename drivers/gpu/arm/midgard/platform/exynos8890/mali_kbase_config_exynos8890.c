@@ -8,7 +8,9 @@
  *    the levels. Levels that need a higher voltage than the boot loader left
  *    are locked until root writes 1 to
  *    /sys/module/mali_kbase/parameters/exynos8890_volt_unlock; before that no
- *    voltage register is written.
+ *    voltage register is written. Levels that need a higher voltage for the
+ *    GPU's memories (vdd_extra), too, also take a 1 in
+ *    exynos8890_mem_unlock next to it.
  *  - probe: checks in the PMU (read only) that the G3D power domain is on and
  *    refuses to go on when it is not, then prints the clock the GPU runs from.
  *  - power on/off callbacks: no hardware access. The GPU clock gate is held
@@ -102,7 +104,7 @@ struct exynos8890_gpu {
 	struct notifier_block reboot_nb;
 };
 
-/* The GPU that exynos8890_volt_unlock acts on */
+/* The GPU that the unlock parameters act on */
 static struct exynos8890_gpu *exynos8890_scaled_gpu;
 static DEFINE_MUTEX(exynos8890_scaled_gpu_lock);
 
@@ -267,23 +269,25 @@ static int exynos8890_dvfs_reboot(struct notifier_block *nb,
 	return NOTIFY_OK;
 }
 
-static void exynos8890_dvfs_upper_opps(struct exynos8890_gpu *gpu, bool on)
+/* Shows devfreq the levels that the permissions allow */
+static void exynos8890_dvfs_update_opps(struct exynos8890_gpu *gpu)
 {
 	const struct g3d8890_level *l = gpu->g3d.level;
 	int i;
 
 	/* Each change makes devfreq choose again before it returns */
 	for (i = 0; i < G3D8890_NR_LEVELS; i++) {
-		if (l[i].use != G3D8890_UPPER)
+		if (!g3d8890_usable(&l[i]))
 			continue;
-		if (on)
+		if (g3d8890_allowed(&gpu->g3d, &l[i]))
 			dev_pm_opp_enable(gpu->kbdev->dev, l[i].hz);
 		else
 			dev_pm_opp_disable(gpu->kbdev->dev, l[i].hz);
 	}
 }
 
-static int exynos8890_dvfs_unlock(struct exynos8890_gpu *gpu, bool unlock)
+static int exynos8890_dvfs_unlock(struct exynos8890_gpu *gpu,
+				  enum g3d8890_permit what, bool unlock)
 {
 	struct g3d8890 *g = &gpu->g3d;
 	int ret = 0;
@@ -292,25 +296,30 @@ static int exynos8890_dvfs_unlock(struct exynos8890_gpu *gpu, bool unlock)
 	if (unlock && g->uv_failed)
 		ret = -EIO;
 	else
-		g->unlocked = unlock;
+		g->permit[what] = unlock;
 	mutex_unlock(&gpu->devfreq->lock);
 	if (ret)
 		return ret;
 
-	exynos8890_dvfs_upper_opps(gpu, unlock);
+	exynos8890_dvfs_update_opps(gpu);
 
 	mutex_lock(&gpu->devfreq->lock);
-	if (!unlock && (g->uv_failed || g->uv != g->found.uv))
+	/* vdd_extra needs both permissions, so it must be back after either */
+	if (!unlock &&
+	    (g->uv_failed || g->vmem.uv != g->found.mem_uv ||
+	     (what == G3D8890_PERMIT_VDD && g->vdd.uv != g->found.uv)))
 		ret = -EIO;
-	dev_info(gpu->kbdev->dev, "exynos8890: upper levels %s, vdd_g3d %d uV\n",
-		 unlock ? "unlocked" : "locked", g->uv);
+	dev_info(gpu->kbdev->dev,
+		 "exynos8890: %s %s, vdd_g3d %d uV, vdd_extra %d uV\n",
+		 what == G3D8890_PERMIT_VDD ? "upper levels" : "memory rail",
+		 unlock ? "unlocked" : "locked", g->vdd.uv, g->vmem.uv);
 	mutex_unlock(&gpu->devfreq->lock);
 	return ret;
 }
 
-static int exynos8890_volt_unlock_set(const char *val,
-				      const struct kernel_param *kp)
+static int exynos8890_unlock_set(const char *val, const struct kernel_param *kp)
 {
+	const enum g3d8890_permit what = (uintptr_t)kp->arg;
 	bool unlock;
 	int ret;
 
@@ -321,32 +330,38 @@ static int exynos8890_volt_unlock_set(const char *val,
 	mutex_lock(&exynos8890_scaled_gpu_lock);
 	/* So the kernel command line cannot unlock anything */
 	ret = exynos8890_scaled_gpu ?
-		exynos8890_dvfs_unlock(exynos8890_scaled_gpu, unlock) : -ENODEV;
+		exynos8890_dvfs_unlock(exynos8890_scaled_gpu, what, unlock) :
+		-ENODEV;
 	mutex_unlock(&exynos8890_scaled_gpu_lock);
 	return ret;
 }
 
-static int exynos8890_volt_unlock_get(char *buf, const struct kernel_param *kp)
+static int exynos8890_unlock_get(char *buf, const struct kernel_param *kp)
 {
+	const enum g3d8890_permit what = (uintptr_t)kp->arg;
 	const struct exynos8890_gpu *gpu;
 	int ret;
 
 	mutex_lock(&exynos8890_scaled_gpu_lock);
 	gpu = exynos8890_scaled_gpu;
-	ret = sysfs_emit(buf, "%d\n", gpu && READ_ONCE(gpu->g3d.unlocked) &&
+	ret = sysfs_emit(buf, "%d\n", gpu && READ_ONCE(gpu->g3d.permit[what]) &&
 			 !READ_ONCE(gpu->g3d.uv_failed));
 	mutex_unlock(&exynos8890_scaled_gpu_lock);
 	return ret;
 }
 
-static const struct kernel_param_ops exynos8890_volt_unlock_ops = {
-	.set = exynos8890_volt_unlock_set,
-	.get = exynos8890_volt_unlock_get,
+static const struct kernel_param_ops exynos8890_unlock_ops = {
+	.set = exynos8890_unlock_set,
+	.get = exynos8890_unlock_get,
 };
-module_param_cb(exynos8890_volt_unlock, &exynos8890_volt_unlock_ops, NULL,
-		0644);
+module_param_cb(exynos8890_volt_unlock, &exynos8890_unlock_ops,
+		(void *)G3D8890_PERMIT_VDD, 0644);
 MODULE_PARM_DESC(exynos8890_volt_unlock,
 		 "Allow GPU levels that need a higher vdd_g3d than the boot loader left (run time only, default 0)");
+module_param_cb(exynos8890_mem_unlock, &exynos8890_unlock_ops,
+		(void *)G3D8890_PERMIT_VMEM, 0644);
+MODULE_PARM_DESC(exynos8890_mem_unlock,
+		 "With exynos8890_volt_unlock, allow GPU levels that need a higher vdd_extra, too (run time only, default 0)");
 
 /* Maps the clock controller that provides the clock @name of the GPU */
 static void __iomem *exynos8890_map_cmu(struct device *dev, const char *name)
@@ -379,11 +394,12 @@ static int exynos8890_dvfs_get(struct exynos8890_gpu *gpu)
 		{ "park", &g->park },
 		{ "park_div", &g->park_div },
 		{ "pll", &g->pll },
+		{ "hpm_div", &g->hpm_div },
 		{ "sysreg", &g->sysreg },
 	};
 	unsigned int i;
 
-	if (!g->vdd || !g->vmem)
+	if (!g->vdd.reg || !g->vmem.reg)
 		return -ENODEV;
 	for (i = 0; i < ARRAY_SIZE(clks); i++) {
 		*clks[i].clk = devm_clk_get(dev, clks[i].name);
@@ -404,7 +420,7 @@ static int exynos8890_dvfs_setup(struct exynos8890_gpu *gpu)
 	const struct exynos8890_domain_table *g3d, *mem;
 	const struct asv8890_fuse *fuse = exynos8890_asv_fuse();
 	struct device *dev = gpu->kbdev->dev;
-	char levels[400];
+	char levels[480];
 	u32 dvs = 0;
 	int ret;
 
@@ -442,7 +458,7 @@ static void exynos8890_late_init(struct kbase_device *kbdev)
 	for (i = 0; i < G3D8890_NR_LEVELS; i++) {
 		const struct g3d8890_level *l = &gpu->g3d.level[i];
 
-		if (l->use != G3D8890_BASE && l->use != G3D8890_UPPER)
+		if (!g3d8890_usable(l))
 			continue;
 		ret = dev_pm_opp_add(kbdev->dev, l->hz, l->uv);
 		if (ret)
@@ -478,7 +494,7 @@ static void exynos8890_late_init(struct kbase_device *kbdev)
 	 * device take their tables from the levels enabled when they start.
 	 */
 	devfreq_register_opp_notifier(kbdev->dev, df);
-	exynos8890_dvfs_upper_opps(gpu, false);
+	exynos8890_dvfs_update_opps(gpu);
 
 	gpu->reboot_nb.notifier_call = exynos8890_dvfs_reboot;
 	register_reboot_notifier(&gpu->reboot_nb);
@@ -530,8 +546,8 @@ static int exynos8890_get_rails(struct exynos8890_gpu *gpu)
 
 	if (PTR_ERR(vmem) == -EPROBE_DEFER)
 		return -EPROBE_DEFER;
-	gpu->g3d.vdd = gpu->kbdev->regulator;
-	gpu->g3d.vmem = IS_ERR(vmem) ? NULL : vmem;
+	gpu->g3d.vdd.reg = gpu->kbdev->regulator;
+	gpu->g3d.vmem.reg = IS_ERR(vmem) ? NULL : vmem;
 	return 0;
 }
 

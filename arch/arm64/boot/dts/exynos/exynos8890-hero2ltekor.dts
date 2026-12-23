@@ -463,10 +463,10 @@
  * platform "exynos8890"). Register window and interrupts are those of the
  * stock device tree (mali@14AC0000: JOB 225, MMU 226, GPU 224).
  *
- * mali-supply is vdd_g3d, mem-supply the rail of the GPU's memories, which is
- * only read. Levels and voltages come from the boot loader's ECT, so there is
- * no table of operating points here. The second register window is
- * EMA_RF2_UHD_CON of SYSREG_G3D, the read timing of those memories.
+ * mali-supply is vdd_g3d, mem-supply the rail of the GPU's memories. Levels
+ * and voltages come from the boot loader's ECT, so there is no table of
+ * operating points here. The second register window is EMA_RF2_UHD_CON of
+ * SYSREG_G3D, the read timing of those memories.
  *
  * "park" is the clock from CMU_TOP that the GPU runs on while its PLL is
  * reprogrammed, "park_div" its divider.
@@ -507,9 +507,10 @@
 		 <&cmu_g3d CLK_MOUT_G3D_BUS_PLL_USER>,
 		 <&cmu_top CLK_DOUT_TOP_SCLK_BUS_PLL_G3D>,
 		 <&cmu_top CLK_FOUT_G3D_PLL>,
+		 <&cmu_g3d CLK_DOUT_G3D_SCLK_HPM_G3D>,
 		 <&cmu_g3d CLK_GOUT_G3D_PCLK_SYSREG_G3D>;
 	clock-names = "core", "pll_user", "osc", "mux", "park", "park_div",
-		      "pll", "sysreg";
+		      "pll", "hpm_div", "sysreg";
 	mali-supply = <&s2mps16_buck6>;
 	mem-supply = <&s2mps16_buck11>;
 	samsung,pmu-syscon = <&pmu_system_controller>;
@@ -602,6 +603,14 @@
 			s2mps16_buck11: BUCK11 {
 				regulator-name = "vdd_extra";
 				regulator-always-on;
+				/*
+				 * The range of the stock device tree. The
+				 * regulator core would write at boot if the
+				 * voltage were outside, so it is wide on
+				 * purpose. The GPU driver has its own limit.
+				 */
+				regulator-min-microvolt = <700000>;
+				regulator-max-microvolt = <1300000>;
 			};
 
 			s2mps16_bb: BB {

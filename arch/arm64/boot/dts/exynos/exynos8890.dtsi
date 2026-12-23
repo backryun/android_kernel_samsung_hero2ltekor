@@ -2871,7 +2871,8 @@
 		};
 
 		gpu-thermal {
-			polling-delay-passive = <250>;
+			/* Six levels: down to the slowest one in half a second */
+			polling-delay-passive = <100>;
 			polling-delay = <1000>;
 			thermal-sensors = <&tmu_gpu>;
 
@@ -2885,8 +2886,15 @@
 			trips {
 				/*
 				 * The stock device tree limits the GPU to
-				 * 546 MHz here and to 260 MHz at 96 C.
+				 * 600 MHz at 76 C, 546 MHz at 86 C and
+				 * 260 MHz at 96 C.
 				 */
+				gpu_warm: trip-warm {
+					temperature = <76000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
 				gpu_passive: trip-passive {
 					temperature = <86000>;
 					hysteresis = <5000>;
@@ -2907,7 +2915,13 @@
 			};
 
 			cooling-maps {
+				/* One step: no 650 MHz any more */
 				map0 {
+					trip = <&gpu_warm>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT 1>;
+				};
+
+				map1 {
 					trip = <&gpu_passive>;
 					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
