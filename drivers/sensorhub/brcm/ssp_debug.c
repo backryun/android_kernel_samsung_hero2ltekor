@@ -48,7 +48,8 @@ int print_mcu_debug(char *pchRcvDataFrame, int *pDataIdx,
 		return iLength ? iLength : ERROR;
 	}
 
-	ssp_dbg("[SSP]: MSG From MCU - %s\n", &pchRcvDataFrame[*pDataIdx]);
+	/* Up to nine times a second.  See ccflags-y in the Makefile. */
+	pr_debug("[SSP]: MSG From MCU - %s\n", &pchRcvDataFrame[*pDataIdx]);
 	*pDataIdx += iLength;
 	return 0;
 }

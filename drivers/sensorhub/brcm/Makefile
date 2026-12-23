@@ -20,6 +20,10 @@ ssp_bcm4773-y	+= factory/mcu_bcm4774.o \
 		   factory/magnetic_yas537.o factory/pressure_lps25h.o \
 		   factory/light_tmg399x.o factory/prox_tmg399x.o
 
+# The MCU's own messages are pr_debug().  To see them:
+#   echo 'module ssp_bcm4773 +p' > /proc/dynamic_debug/control
+ccflags-y += -DDYNAMIC_DEBUG_MODULE
+
 # Imported vendor code: array bound slips that were harmless in the vendor
 # kernel must not become boot-time traps (UBSAN_TRAP).
 UBSAN_SANITIZE := n
