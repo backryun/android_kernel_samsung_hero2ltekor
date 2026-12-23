@@ -29,6 +29,13 @@
 #
 
 
+config MALI_EXYNOS8890
+	def_bool y
+	depends on MALI_MIDGARD && MALI_PLATFORM_NAME = "exynos8890"
+	select PM_DEVFREQ
+	select DEVFREQ_GOV_SIMPLE_ONDEMAND
+	select PM_OPP
+
 config MALI_EXYNOS8890_OSC_CLOCK
 	bool "Exynos 8890: run the GPU from the 26 MHz oscillator"
 	depends on MALI_MIDGARD && MALI_PLATFORM_NAME = "exynos8890"

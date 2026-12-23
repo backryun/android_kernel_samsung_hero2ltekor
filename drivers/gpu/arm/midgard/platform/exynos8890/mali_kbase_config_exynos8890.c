@@ -4,33 +4,67 @@
  * Midgard kernel driver.
  *
  * What it does:
+ *  - GPU clock scaling with load through devfreq, see exynos8890_g3d.c for
+ *    the levels. Levels that need a higher voltage than the boot loader left
+ *    are locked until root writes 1 to
+ *    /sys/module/mali_kbase/parameters/exynos8890_volt_unlock; before that no
+ *    voltage register is written.
  *  - probe: checks in the PMU (read only) that the G3D power domain is on and
  *    refuses to go on when it is not, then prints the clock the GPU runs from.
  *  - power on/off callbacks: no hardware access. The GPU clock gate is held
  *    by the core driver from probe to remove, the G3D power domain is left
  *    as the boot loader set it.
  *
- * What it deliberately does not do: no DVFS, no regulator access of any kind
- * (the GPU runs at the frequency and voltage the boot loader left), no power
- * domain switching, no thermal throttling, none of Samsung's gpu_control
- * sysfs files, no protected mode.
+ * What it deliberately does not do: no power domain switching, none of
+ * Samsung's gpu_control sysfs files, no protected mode.
  */
 
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/devfreq.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/pm_opp.h>
+#include <linux/reboot.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
+#include <linux/soc/samsung/exynos8890-ect.h>
 #include <linux/suspend.h>
+#include <linux/thermal.h>
+#include <linux/workqueue.h>
 
 #include <mali_kbase.h>
 #include <mali_kbase_defs.h>
+#include <backend/gpu/mali_kbase_pm_internal.h>
+#include "exynos8890_g3d.h"
 #include "mali_kbase_config_platform.h"
 
 /* PMU: G3D_STATUS, as in Samsung's gpu_exynos8890.c */
 #define EXYNOS8890_PMU_G3D_STATUS	0x4064
 #define EXYNOS8890_PMU_LOCAL_PWR_CFG	0xf
+
+/*
+ * PMU: with this bit set the PMIC takes vdd_g3d from another register than
+ * the one the regulator driver uses (dfsg3d_dvs() in S5E8890-dfs.c).
+ */
+#define EXYNOS8890_PMU_GPU_DVS_CTRL	0x6100
+#define EXYNOS8890_PMU_GPU_DVS_ON	BIT(1)
+
+/* Samsung's governor: 30 ms, up above 85 %, down below 78 % */
+#define EXYNOS8890_DVFS_POLL_MS		30
+#define EXYNOS8890_DVFS_UP		85
+#define EXYNOS8890_DVFS_DOWN		78
+
+/*
+ * Below 15 C Samsung's kernel adds 25 mV to every level
+ * (gpufreq_set_cur_temp(), gpu_tmu_notifier()). Here the GPU stays at the
+ * boot loader's level instead.
+ */
+#define EXYNOS8890_COLD_MC		15000
+#define EXYNOS8890_COLD_POLL_MS		2000
 
 /*
  * Highest GPU clock this code considers plausible for the voltage the boot
@@ -57,7 +91,20 @@ struct exynos8890_gpu {
 	struct notifier_block pm_nb;
 	/* Set around a system sleep: the GPU may have lost its state */
 	atomic_t state_lost;
+
+	/* Clock scaling; g3d is protected by the lock of devfreq */
+	struct g3d8890 g3d;
+	struct devfreq *devfreq;	/* NULL: the clock stays as found */
+	struct devfreq_dev_profile profile;
+	struct devfreq_simple_ondemand_data ondemand;
+	struct kbasep_pm_metrics metrics;
+	struct delayed_work cold_work;
+	struct notifier_block reboot_nb;
 };
+
+/* The GPU that exynos8890_volt_unlock acts on */
+static struct exynos8890_gpu *exynos8890_scaled_gpu;
+static DEFINE_MUTEX(exynos8890_scaled_gpu_lock);
 
 static bool exynos8890_g3d_domain_on(struct exynos8890_gpu *gpu, u32 *status)
 {
@@ -137,6 +184,357 @@ static int exynos8890_pm_notify(struct notifier_block *nb,
 	return NOTIFY_OK;
 }
 
+static struct exynos8890_gpu *exynos8890_dev_to_gpu(struct device *dev)
+{
+	struct kbase_device *kbdev = dev_get_drvdata(dev);
+
+	return kbdev->platform_context;
+}
+
+static int exynos8890_dvfs_target(struct device *dev, unsigned long *freq,
+				  u32 flags)
+{
+	struct exynos8890_gpu *gpu = exynos8890_dev_to_gpu(dev);
+	struct dev_pm_opp *opp;
+
+	opp = devfreq_recommended_opp(dev, freq, flags);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+	dev_pm_opp_put(opp);
+
+	*freq = g3d8890_set_rate(&gpu->g3d, *freq)->hz;
+	return 0;
+}
+
+static int exynos8890_dvfs_status(struct device *dev,
+				  struct devfreq_dev_status *stat)
+{
+	struct exynos8890_gpu *gpu = exynos8890_dev_to_gpu(dev);
+	struct kbasep_pm_metrics diff;
+
+	kbase_pm_get_dvfs_metrics(gpu->kbdev, &gpu->metrics, &diff);
+	stat->busy_time = diff.time_busy;
+	stat->total_time = diff.time_busy + diff.time_idle;
+	stat->current_frequency = gpu->g3d.cur->hz;
+	return 0;
+}
+
+/* The clock itself: after a failed step it is not the rate of a level */
+static int exynos8890_dvfs_cur_freq(struct device *dev, unsigned long *freq)
+{
+	*freq = clk_get_rate(exynos8890_dev_to_gpu(dev)->kbdev->clock);
+	return 0;
+}
+
+/* Holds the GPU at the boot loader's level, or lets it follow the load */
+static void exynos8890_dvfs_hold(struct exynos8890_gpu *gpu, bool hold)
+{
+	mutex_lock(&gpu->devfreq->lock);
+	if (gpu->g3d.hold != hold) {
+		gpu->g3d.hold = hold;
+		update_devfreq(gpu->devfreq);
+	}
+	mutex_unlock(&gpu->devfreq->lock);
+}
+
+/* Freezable: the sensor cannot be read during a system sleep */
+static void exynos8890_dvfs_cold_fn(struct work_struct *work)
+{
+	struct exynos8890_gpu *gpu = container_of(to_delayed_work(work),
+						  struct exynos8890_gpu,
+						  cold_work);
+	struct thermal_zone_device *tz;
+	int temp;
+
+	tz = thermal_zone_get_zone_by_name("gpu-thermal");
+	exynos8890_dvfs_hold(gpu, IS_ERR(tz) ||
+			     thermal_zone_get_temp(tz, &temp) ||
+			     temp < EXYNOS8890_COLD_MC);
+	queue_delayed_work(system_freezable_power_efficient_wq,
+			   &gpu->cold_work,
+			   msecs_to_jiffies(EXYNOS8890_COLD_POLL_MS));
+}
+
+/* The boot loader gets its own clock and voltage back */
+static int exynos8890_dvfs_reboot(struct notifier_block *nb,
+				  unsigned long code, void *unused)
+{
+	struct exynos8890_gpu *gpu = container_of(nb, struct exynos8890_gpu,
+						  reboot_nb);
+
+	cancel_delayed_work_sync(&gpu->cold_work);
+	exynos8890_dvfs_hold(gpu, true);
+	return NOTIFY_OK;
+}
+
+static void exynos8890_dvfs_upper_opps(struct exynos8890_gpu *gpu, bool on)
+{
+	const struct g3d8890_level *l = gpu->g3d.level;
+	int i;
+
+	/* Each change makes devfreq choose again before it returns */
+	for (i = 0; i < G3D8890_NR_LEVELS; i++) {
+		if (l[i].use != G3D8890_UPPER)
+			continue;
+		if (on)
+			dev_pm_opp_enable(gpu->kbdev->dev, l[i].hz);
+		else
+			dev_pm_opp_disable(gpu->kbdev->dev, l[i].hz);
+	}
+}
+
+static int exynos8890_dvfs_unlock(struct exynos8890_gpu *gpu, bool unlock)
+{
+	struct g3d8890 *g = &gpu->g3d;
+	int ret = 0;
+
+	mutex_lock(&gpu->devfreq->lock);
+	if (unlock && g->uv_failed)
+		ret = -EIO;
+	else
+		g->unlocked = unlock;
+	mutex_unlock(&gpu->devfreq->lock);
+	if (ret)
+		return ret;
+
+	exynos8890_dvfs_upper_opps(gpu, unlock);
+
+	mutex_lock(&gpu->devfreq->lock);
+	if (!unlock && (g->uv_failed || g->uv != g->found.uv))
+		ret = -EIO;
+	dev_info(gpu->kbdev->dev, "exynos8890: upper levels %s, vdd_g3d %d uV\n",
+		 unlock ? "unlocked" : "locked", g->uv);
+	mutex_unlock(&gpu->devfreq->lock);
+	return ret;
+}
+
+static int exynos8890_volt_unlock_set(const char *val,
+				      const struct kernel_param *kp)
+{
+	bool unlock;
+	int ret;
+
+	ret = kstrtobool(val, &unlock);
+	if (ret)
+		return ret;
+
+	mutex_lock(&exynos8890_scaled_gpu_lock);
+	/* So the kernel command line cannot unlock anything */
+	ret = exynos8890_scaled_gpu ?
+		exynos8890_dvfs_unlock(exynos8890_scaled_gpu, unlock) : -ENODEV;
+	mutex_unlock(&exynos8890_scaled_gpu_lock);
+	return ret;
+}
+
+static int exynos8890_volt_unlock_get(char *buf, const struct kernel_param *kp)
+{
+	const struct exynos8890_gpu *gpu;
+	int ret;
+
+	mutex_lock(&exynos8890_scaled_gpu_lock);
+	gpu = exynos8890_scaled_gpu;
+	ret = sysfs_emit(buf, "%d\n", gpu && READ_ONCE(gpu->g3d.unlocked) &&
+			 !READ_ONCE(gpu->g3d.uv_failed));
+	mutex_unlock(&exynos8890_scaled_gpu_lock);
+	return ret;
+}
+
+static const struct kernel_param_ops exynos8890_volt_unlock_ops = {
+	.set = exynos8890_volt_unlock_set,
+	.get = exynos8890_volt_unlock_get,
+};
+module_param_cb(exynos8890_volt_unlock, &exynos8890_volt_unlock_ops, NULL,
+		0644);
+MODULE_PARM_DESC(exynos8890_volt_unlock,
+		 "Allow GPU levels that need a higher vdd_g3d than the boot loader left (run time only, default 0)");
+
+/* Maps the clock controller that provides the clock @name of the GPU */
+static void __iomem *exynos8890_map_cmu(struct device *dev, const char *name)
+{
+	struct of_phandle_args args;
+	struct resource res;
+	int ret, index;
+
+	index = of_property_match_string(dev->of_node, "clock-names", name);
+	if (index < 0 || of_parse_phandle_with_args(dev->of_node, "clocks",
+						    "#clock-cells", index,
+						    &args))
+		return NULL;
+	ret = of_address_to_resource(args.np, 0, &res);
+	of_node_put(args.np);
+	/* No claim on the region: it is the clock driver's, this only reads */
+	return ret ? NULL : devm_ioremap(dev, res.start, resource_size(&res));
+}
+
+static int exynos8890_dvfs_get(struct exynos8890_gpu *gpu)
+{
+	struct device *dev = gpu->kbdev->dev;
+	struct g3d8890 *g = &gpu->g3d;
+	const struct {
+		const char *name;
+		struct clk **clk;
+	} clks[] = {
+		{ "mux", &g->mux },
+		{ "pll_user", &g->pll_user },
+		{ "park", &g->park },
+		{ "park_div", &g->park_div },
+		{ "pll", &g->pll },
+		{ "sysreg", &g->sysreg },
+	};
+	unsigned int i;
+
+	if (!g->vdd || !g->vmem)
+		return -ENODEV;
+	for (i = 0; i < ARRAY_SIZE(clks); i++) {
+		*clks[i].clk = devm_clk_get(dev, clks[i].name);
+		if (IS_ERR(*clks[i].clk))
+			return PTR_ERR(*clks[i].clk);
+	}
+	g->cmu_g3d = exynos8890_map_cmu(dev, "mux");
+	g->cmu_top = exynos8890_map_cmu(dev, "pll");
+	if (!g->cmu_g3d || !g->cmu_top)
+		return -ENOMEM;
+	g->ema = devm_platform_ioremap_resource_byname(to_platform_device(dev),
+						       "ema");
+	return PTR_ERR_OR_ZERO(g->ema);
+}
+
+static int exynos8890_dvfs_setup(struct exynos8890_gpu *gpu)
+{
+	const struct exynos8890_domain_table *g3d, *mem;
+	const struct asv8890_fuse *fuse = exynos8890_asv_fuse();
+	struct device *dev = gpu->kbdev->dev;
+	char levels[400];
+	u32 dvs = 0;
+	int ret;
+
+	g3d = exynos8890_ect_domain("dvfs_g3d");
+	mem = exynos8890_ect_domain("dvs_g3dm");
+	if (!g3d || !mem || !fuse)
+		return -ENODATA;
+	ret = exynos8890_dvfs_get(gpu);
+	if (ret)
+		return ret;
+	ret = regmap_read(gpu->pmu, EXYNOS8890_PMU_GPU_DVS_CTRL, &dvs);
+	if (ret)
+		return ret;
+	if (dvs & EXYNOS8890_PMU_GPU_DVS_ON)
+		return -EBUSY;
+
+	gpu->g3d.dev = dev;
+	/* 5 is what S5E8890-asv.c takes for a chip without a fused value */
+	ret = g3d8890_setup(&gpu->g3d, g3d, mem, fuse->g3d_mcs1 ?: 5);
+	g3d8890_describe(&gpu->g3d, levels, sizeof(levels));
+	dev_info(dev, "exynos8890: %s\n", levels);
+	return ret;
+}
+
+static void exynos8890_late_init(struct kbase_device *kbdev)
+{
+	struct exynos8890_gpu *gpu = kbdev->platform_context;
+	struct devfreq *df;
+	int i, ret;
+
+	ret = exynos8890_dvfs_setup(gpu);
+	if (ret)
+		goto err;
+
+	for (i = 0; i < G3D8890_NR_LEVELS; i++) {
+		const struct g3d8890_level *l = &gpu->g3d.level[i];
+
+		if (l->use != G3D8890_BASE && l->use != G3D8890_UPPER)
+			continue;
+		ret = dev_pm_opp_add(kbdev->dev, l->hz, l->uv);
+		if (ret)
+			goto err_opp;
+	}
+
+	gpu->ondemand.upthreshold = EXYNOS8890_DVFS_UP;
+	gpu->ondemand.downdifferential = EXYNOS8890_DVFS_UP -
+					 EXYNOS8890_DVFS_DOWN;
+	gpu->profile.initial_freq = gpu->g3d.cur->hz;
+	gpu->profile.polling_ms = EXYNOS8890_DVFS_POLL_MS;
+	gpu->profile.target = exynos8890_dvfs_target;
+	gpu->profile.get_dev_status = exynos8890_dvfs_status;
+	gpu->profile.get_cur_freq = exynos8890_dvfs_cur_freq;
+	gpu->profile.is_cooling_device = true;
+	/* Until the temperature is known */
+	gpu->g3d.hold = true;
+	df = devfreq_add_device(kbdev->dev, &gpu->profile,
+				DEVFREQ_GOV_SIMPLE_ONDEMAND, &gpu->ondemand);
+	if (IS_ERR(df)) {
+		ret = PTR_ERR(df);
+		goto err_opp;
+	}
+	gpu->devfreq = df;
+
+	/* A system sleep starts at the boot loader's level */
+	mutex_lock(&df->lock);
+	df->suspend_freq = gpu->g3d.boot->hz;
+	mutex_unlock(&df->lock);
+
+	/*
+	 * The upper levels are switched off only now: devfreq and its cooling
+	 * device take their tables from the levels enabled when they start.
+	 */
+	devfreq_register_opp_notifier(kbdev->dev, df);
+	exynos8890_dvfs_upper_opps(gpu, false);
+
+	gpu->reboot_nb.notifier_call = exynos8890_dvfs_reboot;
+	register_reboot_notifier(&gpu->reboot_nb);
+	/* Deferrable: without load there is no need to wake a CPU for it */
+	INIT_DEFERRABLE_WORK(&gpu->cold_work, exynos8890_dvfs_cold_fn);
+	queue_delayed_work(system_freezable_power_efficient_wq,
+			   &gpu->cold_work, 0);
+
+	mutex_lock(&exynos8890_scaled_gpu_lock);
+	exynos8890_scaled_gpu = gpu;
+	mutex_unlock(&exynos8890_scaled_gpu_lock);
+	return;
+
+err_opp:
+	dev_pm_opp_remove_all_dynamic(kbdev->dev);
+	clk_disable_unprepare(gpu->g3d.pll);
+err:
+	dev_warn(kbdev->dev,
+		 "exynos8890: no clock scaling (%d), the GPU stays at %lu Hz\n",
+		 ret, clk_get_rate(kbdev->clock));
+}
+
+static void exynos8890_late_term(struct kbase_device *kbdev)
+{
+	struct exynos8890_gpu *gpu = kbdev->platform_context;
+
+	if (!gpu->devfreq)
+		return;
+
+	mutex_lock(&exynos8890_scaled_gpu_lock);
+	exynos8890_scaled_gpu = NULL;
+	mutex_unlock(&exynos8890_scaled_gpu_lock);
+
+	unregister_reboot_notifier(&gpu->reboot_nb);
+	cancel_delayed_work_sync(&gpu->cold_work);
+	exynos8890_dvfs_hold(gpu, true);
+	devfreq_unregister_opp_notifier(kbdev->dev, gpu->devfreq);
+	devfreq_remove_device(gpu->devfreq);
+	gpu->devfreq = NULL;
+	dev_pm_opp_remove_all_dynamic(kbdev->dev);
+	clk_disable_unprepare(gpu->g3d.pll);
+}
+
+/* The PMIC may come up later than the GPU */
+static int exynos8890_get_rails(struct exynos8890_gpu *gpu)
+{
+	struct regulator *vmem = devm_regulator_get_optional(gpu->kbdev->dev,
+							     "mem");
+
+	if (PTR_ERR(vmem) == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	gpu->g3d.vdd = gpu->kbdev->regulator;
+	gpu->g3d.vmem = IS_ERR(vmem) ? NULL : vmem;
+	return 0;
+}
+
 static int exynos8890_platform_init(struct kbase_device *kbdev)
 {
 	struct exynos8890_gpu *gpu;
@@ -147,6 +545,10 @@ static int exynos8890_platform_init(struct kbase_device *kbdev)
 	if (!gpu)
 		return -ENOMEM;
 	gpu->kbdev = kbdev;
+
+	ret = exynos8890_get_rails(gpu);
+	if (ret)
+		return ret;
 
 	gpu->pmu = syscon_regmap_lookup_by_phandle(kbdev->dev->of_node,
 						   "samsung,pmu-syscon");
@@ -201,6 +603,8 @@ static void exynos8890_platform_term(struct kbase_device *kbdev)
 struct kbase_platform_funcs_conf platform_funcs = {
 	.platform_init_func = exynos8890_platform_init,
 	.platform_term_func = exynos8890_platform_term,
+	.platform_late_init_func = exynos8890_late_init,
+	.platform_late_term_func = exynos8890_late_term,
 };
 
 /*

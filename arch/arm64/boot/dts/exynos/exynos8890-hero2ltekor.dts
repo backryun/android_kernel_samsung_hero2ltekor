@@ -463,10 +463,15 @@
  * platform "exynos8890"). Register window and interrupts are those of the
  * stock device tree (mali@14AC0000: JOB 225, MMU 226, GPU 224).
  *
+ * mali-supply is vdd_g3d, mem-supply the rail of the GPU's memories, which is
+ * only read. Levels and voltages come from the boot loader's ECT, so there is
+ * no table of operating points here. The second register window is
+ * EMA_RF2_UHD_CON of SYSREG_G3D, the read timing of those memories.
+ *
+ * "park" is the clock from CMU_TOP that the GPU runs on while its PLL is
+ * reprogrammed, "park_div" its divider.
+ *
  * Deliberately absent:
- *  - mali-supply: vdd_g3d (BUCK6) stays at the boot loader's voltage, the
- *    driver has no way to reach the regulator;
- *  - operating points: no DVFS;
  *  - power-domains = <&pd_g3d>: the G3D domain is on when the kernel starts
  *    and is therefore registered always-on. A consumer would be harmless in
  *    that case, but if the domain were ever found off, attaching the
@@ -493,10 +498,20 @@
 };
 
 &gpu {
+	reg = <0x14ac0000 0x5000>, <0x14ae0314 0x4>;
+	reg-names = "gpu", "ema";
 	clocks = <&cmu_g3d CLK_GOUT_G3D_ACLK_G3D>,
 		 <&cmu_g3d CLK_MOUT_G3D_G3D_PLL_USER>,
-		 <&oscclk>;
-	clock-names = "core", "pll_user", "osc";
+		 <&oscclk>,
+		 <&cmu_g3d CLK_MOUT_G3D_G3D>,
+		 <&cmu_g3d CLK_MOUT_G3D_BUS_PLL_USER>,
+		 <&cmu_top CLK_DOUT_TOP_SCLK_BUS_PLL_G3D>,
+		 <&cmu_top CLK_FOUT_G3D_PLL>,
+		 <&cmu_g3d CLK_GOUT_G3D_PCLK_SYSREG_G3D>;
+	clock-names = "core", "pll_user", "osc", "mux", "park", "park_div",
+		      "pll", "sysreg";
+	mali-supply = <&s2mps16_buck6>;
+	mem-supply = <&s2mps16_buck11>;
 	samsung,pmu-syscon = <&pmu_system_controller>;
 	status = "okay";
 };
@@ -564,6 +579,9 @@
 			s2mps16_buck6: BUCK6 {
 				regulator-name = "vdd_g3d";
 				regulator-always-on;
+				/* Samsung's values for 260 and 650 MHz */
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <706250>;
 			};
 
 			s2mps16_buck7: BUCK7 {
