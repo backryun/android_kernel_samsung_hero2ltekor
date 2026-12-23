@@ -112,6 +112,8 @@ int kbase_backend_late_init(struct kbase_device *kbdev)
 
 	init_waitqueue_head(&kbdev->hwaccess.backend.reset_wait);
 
+	kbasep_platform_device_late_init(kbdev);
+
 	return 0;
 
 fail_job_slot:
@@ -133,6 +135,7 @@ fail_pm_powerup:
 
 void kbase_backend_late_term(struct kbase_device *kbdev)
 {
+	kbasep_platform_device_late_term(kbdev);
 	kbase_job_slot_halt(kbdev);
 	kbase_job_slot_term(kbdev);
 	kbase_backend_timer_term(kbdev);

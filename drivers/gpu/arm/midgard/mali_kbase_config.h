@@ -88,6 +88,13 @@ struct kbase_platform_funcs_conf {
 	 * can be accessed (and possibly terminated) in here.
 	 */
 	void (*platform_term_func)(struct kbase_device *kbdev);
+	/*
+	 * Optional: called when the backend is up, with the GPU powered and
+	 * its utilisation metrics running, and before that is undone. The GPU
+	 * works without what the late init sets up, so it cannot fail.
+	 */
+	void (*platform_late_init_func)(struct kbase_device *kbdev);
+	void (*platform_late_term_func)(struct kbase_device *kbdev);
 };
 
 /*
@@ -271,6 +278,9 @@ int kbasep_platform_device_init(struct kbase_device *kbdev);
  *
  */
 void kbasep_platform_device_term(struct kbase_device *kbdev);
+
+void kbasep_platform_device_late_init(struct kbase_device *kbdev);
+void kbasep_platform_device_late_term(struct kbase_device *kbdev);
 
 #ifndef CONFIG_OF
 /**

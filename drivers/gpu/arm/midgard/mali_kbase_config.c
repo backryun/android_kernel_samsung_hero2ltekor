@@ -46,3 +46,18 @@ void kbasep_platform_device_term(struct kbase_device *kbdev)
 		platform_funcs_p->platform_term_func(kbdev);
 }
 
+void kbasep_platform_device_late_init(struct kbase_device *kbdev)
+{
+	struct kbase_platform_funcs_conf *funcs = PLATFORM_FUNCS;
+
+	if (funcs && funcs->platform_late_init_func)
+		funcs->platform_late_init_func(kbdev);
+}
+
+void kbasep_platform_device_late_term(struct kbase_device *kbdev)
+{
+	struct kbase_platform_funcs_conf *funcs = PLATFORM_FUNCS;
+
+	if (funcs && funcs->platform_late_term_func)
+		funcs->platform_late_term_func(kbdev);
+}
