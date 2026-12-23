@@ -114,6 +114,7 @@
 			reg = <0x100>;
 			enable-method = "psci";
 			cpu-idle-states = <&cpu_sleep_apollo>;
+			capacity-dmips-mhz = <515>;
 			#cooling-cells = <2>;
 		};
 
@@ -123,6 +124,7 @@
 			reg = <0x101>;
 			enable-method = "psci";
 			cpu-idle-states = <&cpu_sleep_apollo>;
+			capacity-dmips-mhz = <515>;
 			#cooling-cells = <2>;
 		};
 
@@ -132,6 +134,7 @@
 			reg = <0x102>;
 			enable-method = "psci";
 			cpu-idle-states = <&cpu_sleep_apollo>;
+			capacity-dmips-mhz = <515>;
 			#cooling-cells = <2>;
 		};
 
@@ -141,6 +144,7 @@
 			reg = <0x103>;
 			enable-method = "psci";
 			cpu-idle-states = <&cpu_sleep_apollo>;
+			capacity-dmips-mhz = <515>;
 			#cooling-cells = <2>;
 		};
 
@@ -150,6 +154,7 @@
 			reg = <0x0>;
 			enable-method = "psci";
 			cpu-idle-states = <&cpu_sleep_mngs>;
+			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 		};
 
@@ -159,6 +164,7 @@
 			reg = <0x1>;
 			enable-method = "psci";
 			cpu-idle-states = <&cpu_sleep_mngs>;
+			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 		};
 
@@ -168,6 +174,7 @@
 			reg = <0x2>;
 			enable-method = "psci";
 			cpu-idle-states = <&cpu_sleep_mngs>;
+			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 		};
 
@@ -177,6 +184,7 @@
 			reg = <0x3>;
 			enable-method = "psci";
 			cpu-idle-states = <&cpu_sleep_mngs>;
+			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 		};
 	};
