@@ -603,6 +603,14 @@
 			s2mps16_buck11: BUCK11 {
 				regulator-name = "vdd_extra";
 				regulator-always-on;
+				/*
+				 * The range of the stock device tree. The
+				 * regulator core would write at boot if the
+				 * voltage were outside, so it is wide on
+				 * purpose. The GPU driver has its own limit.
+				 */
+				regulator-min-microvolt = <700000>;
+				regulator-max-microvolt = <1300000>;
 			};
 
 			s2mps16_bb: BB {
