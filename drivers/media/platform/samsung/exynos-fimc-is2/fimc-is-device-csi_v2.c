@@ -31,8 +31,7 @@
 #define CSI_CH_TO_ENTRY(id) (id + ENTRY_SSVC0) /* range : ENTRY_SSVC0 ~ ENTRY_SSVC3 */
 
 static void csis_flush_vc_buf_done(struct fimc_is_device_csi *csi, u32 vc,
-		enum fimc_is_frame_state target,
-		enum vb2_buffer_state state);
+		enum fimc_is_frame_state target, bool stopping);
 
 static inline void notify_fcount(struct fimc_is_device_csi *csi)
 {
@@ -197,7 +196,7 @@ static void csis_s_all_vc_dma_buf(struct fimc_is_device_csi *csi)
 
 		/* If error happened, return all processing frame to HAL with error state. */
 		if (test_bit((CSIS_BUF_ERR_VC0 + vc), &csi->state)) {
-			csis_flush_vc_buf_done(csi, vc, FS_PROCESS, VB2_BUF_STATE_ERROR);
+			csis_flush_vc_buf_done(csi, vc, FS_PROCESS, false);
 			atomic_inc(&csi->err_done[vc]);
 			clear_bit((CSIS_BUF_ERR_VC0 + vc), &csi->state);
 		}
@@ -267,8 +266,7 @@ static void csis_s_all_vc_dma_buf(struct fimc_is_device_csi *csi)
 }
 
 static void csis_flush_vc_buf_done(struct fimc_is_device_csi *csi, u32 vc,
-		enum fimc_is_frame_state target,
-		enum vb2_buffer_state state)
+		enum fimc_is_frame_state target, bool stopping)
 {
 	struct fimc_is_device_sensor *device;
 	struct fimc_is_subdev *dma_subdev;
@@ -299,7 +297,10 @@ static void csis_flush_vc_buf_done(struct fimc_is_device_csi *csi, u32 vc,
 
 	frame = peek_frame(framemgr, target);
 	while (frame) {
-		CALL_VOPS(vctx, done, frame->index, state);
+		/* Sensor stop can wake a dequeuer before the vb2 queue stops. */
+		if (vc == CSI_VIRTUAL_CH_0)
+			frame->sensor_cancelled = stopping;
+		CALL_VOPS(vctx, done, frame->index, VB2_BUF_STATE_ERROR);
 		trans_frame(framemgr, frame, FS_COMPLETE);
 		frame = peek_frame(framemgr, target);
 	}
@@ -308,14 +309,14 @@ static void csis_flush_vc_buf_done(struct fimc_is_device_csi *csi, u32 vc,
 }
 
 
-static void csis_flush_all_vc_buf_done(struct fimc_is_device_csi *csi, u32 state)
+static void csis_cancel_buffers(struct fimc_is_device_csi *csi)
 {
 	u32 i;
 
 	/* buffer done for several virtual ch 0 ~ 3 */
 	for (i = CSI_VIRTUAL_CH_0; i < CSI_VIRTUAL_CH_MAX; i++) {
-		csis_flush_vc_buf_done(csi, i, FS_REQUEST, state);
-		csis_flush_vc_buf_done(csi, i, FS_PROCESS, state);
+		csis_flush_vc_buf_done(csi, i, FS_REQUEST, true);
+		csis_flush_vc_buf_done(csi, i, FS_PROCESS, true);
 	}
 }
 
@@ -738,7 +739,7 @@ static void csi_err_handler(struct fimc_is_device_csi *csi, u32 *err_id)
 		 * In case of other error case, returning with error should be processed in DMA end tasklet.
 		 */
 		if (unlikely(buf_flush_flag)) {
-			csis_flush_vc_buf_done(csi, i, FS_PROCESS, VB2_BUF_STATE_ERROR);
+			csis_flush_vc_buf_done(csi, i, FS_PROCESS, false);
 			clear_bit((CSIS_BUF_ERR_VC0 + i), &csi->state);
 		}
 	}
@@ -1187,7 +1188,7 @@ static int csi_stream_off(struct v4l2_subdev *subdev,
 	if (csi->dma_subdev[ENTRY_SSVC3])
 		tasklet_kill(&csi->tasklet_csis_dma[CSI_VIRTUAL_CH_3]);
 
-	csis_flush_all_vc_buf_done(csi, VB2_BUF_STATE_ERROR);
+	csis_cancel_buffers(csi);
 
 #ifndef ENABLE_IS_CORE
 	atomic_set(&csi->vvalid, 0);

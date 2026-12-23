@@ -162,6 +162,7 @@ struct fimc_is_frame {
 	u32			lindex;
 	u32			hindex;
 	u32			result;
+	bool			sensor_cancelled;
 	unsigned long		out_flag;
 	unsigned long		bak_flag;
 

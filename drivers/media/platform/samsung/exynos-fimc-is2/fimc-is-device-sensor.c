@@ -2378,6 +2378,7 @@ int fimc_is_sensor_buffer_queue(struct fimc_is_device_sensor *device,
 	}
 
 	framemgr_e_barrier_irqs(framemgr, FMGR_IDX_2, flags);
+	frame->sensor_cancelled = false;
 	trans_frame(framemgr, frame, FS_REQUEST);
 	framemgr_x_barrier_irqr(framemgr, FMGR_IDX_2, flags);
 
@@ -2395,6 +2396,21 @@ int fimc_is_sensor_buffer_queue(struct fimc_is_device_sensor *device,
 
 p_err:
 	return ret;
+}
+
+/* The HAL retries DQBUF for this many consecutive captures, in queue order. */
+static u32 fimc_is_sensor_ready_count(struct fimc_is_framemgr *framemgr)
+{
+	struct fimc_is_frame *frame;
+	u32 count = 0;
+
+	list_for_each_entry(frame, &framemgr->queued_list[FS_COMPLETE], list) {
+		if (frame->sensor_cancelled)
+			break;
+		count++;
+	}
+
+	return count;
 }
 
 int fimc_is_sensor_buffer_finish(struct fimc_is_device_sensor *device,
@@ -2428,6 +2444,7 @@ int fimc_is_sensor_buffer_finish(struct fimc_is_device_sensor *device,
 	framemgr_e_barrier_irqs(framemgr, FMGR_IDX_3, flags);
 
 	if (frame->state == FS_COMPLETE) {
+		cancelled = cancelled || frame->sensor_cancelled;
 		/* A buffer flushed before FSTART has no capture metadata. */
 		if (!cancelled && frame->shot && !frame->shot->dm.request.frameCount)
 			err("request.frameCount is 0\n");
@@ -2437,7 +2454,7 @@ int fimc_is_sensor_buffer_finish(struct fimc_is_device_sensor *device,
 			frame->shot_ext->free_cnt = framemgr->queued_count[FS_FREE];
 			frame->shot_ext->request_cnt = framemgr->queued_count[FS_REQUEST];
 			frame->shot_ext->process_cnt = framemgr->queued_count[FS_PROCESS];
-			frame->shot_ext->complete_cnt = framemgr->queued_count[FS_COMPLETE];
+			frame->shot_ext->complete_cnt = fimc_is_sensor_ready_count(framemgr);
 		}
 	} else {
 		err("frame(%d) is not com state(%d)", index, frame->state);
