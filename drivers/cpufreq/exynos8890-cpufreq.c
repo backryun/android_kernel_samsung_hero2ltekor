@@ -515,7 +515,7 @@ static int x_set_voltage(struct x8890_cluster *c, unsigned int uv)
 /* exynos_cpufreq_scale(); called with c->lock held */
 static int x_scale(struct x8890_cluster *c, unsigned int to)
 {
-	unsigned int uv = x_level_uv(c, to, x8890_cold);
+	unsigned int uv = x_level_uv(c, to, READ_ONCE(x8890_cold));
 	bool faster = c->ect->khz[to] > c->ect->khz[c->level];
 	int ret;
 
@@ -710,6 +710,8 @@ static void x8890_cold_fn(struct work_struct *work)
 		cold = true;
 
 	if (cold != x8890_cold) {
+		/* First, so that a level change meanwhile uses the new offset */
+		WRITE_ONCE(x8890_cold, cold);
 		for (i = 0; i < EXYNOS8890_NR_CLUSTERS; i++) {
 			struct x8890_cluster *c = &x8890_clusters[i];
 			unsigned int uv;
@@ -727,7 +729,6 @@ static void x8890_cold_fn(struct work_struct *work)
 			}
 			mutex_unlock(&c->lock);
 		}
-		x8890_cold = cold;
 		pr_info("cold-weather voltage offset %s\n", cold ? "on" : "off");
 	}
 	/*
