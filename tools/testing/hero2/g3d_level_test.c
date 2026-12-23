@@ -44,16 +44,18 @@ struct regulator {
 };
 
 static struct {
-	struct clk pll, pll_user, park, park_div, mux, sysreg;
+	struct clk pll, pll_user, park, park_div, mux, hpm_div, sysreg;
 	struct regulator vdd, vmem;
 	u32 cmu_g3d[0x800 / 4];
 	u32 cmu_top[0x800 / 4];
 	u32 ema;
 	/* Faults */
-	int uv_error;		/* writes of vdd_g3d return this */
+	struct regulator *uv_bad;	/* this rail fails: */
+	int uv_error;		/* writes return this */
 	int uv_stuck;		/* or succeed and leave this voltage */
 	bool pll_no_lock;
 	bool mux_stuck;
+	bool watch;		/* check the rails after every write */
 	char log[512];
 } hw;
 
@@ -87,6 +89,34 @@ static void hw_mux_status(void)
 	hw.cmu_g3d[0x60c / 4] = hw.mux.parent == &hw.park ? BIT(13) : BIT(12);
 }
 
+/*
+ * What has to hold after every single write: both rails cover the clock the
+ * GPU has at that moment, the memories stay above the logic by what Samsung's
+ * steps have at most and at least, and the divided clock is not over Samsung's
+ * 650 MHz / 3.
+ */
+static void hw_check(void)
+{
+	unsigned long hz = clk_get_rate(&hw.mux);
+	unsigned int hpm = hw.cmu_g3d[0x408 / 4] + 1;
+	int distance = hw.vmem.uv - hw.vdd.uv;
+	int i;
+
+	if (!hw.watch)
+		return;
+	for (i = NR_TABLE - 1; i > 0; i--)
+		if (g3d_dvfs.value[i * NR_CLOCKS] >= hz / 1000)
+			break;
+	CHECK(hw.vdd.uv >= (int)g3d_table.uv[i] &&
+	      hw.vmem.uv >= (int)mem_table.uv[i],
+	      "%lu Hz with %d and %d uV after \"%s\"", hz, hw.vdd.uv,
+	      hw.vmem.uv, hw.log);
+	CHECK(distance >= 93750 && distance <= 200000, "%d uV apart after \"%s\"",
+	      distance, hw.log);
+	CHECK(hz / hpm <= 216666667, "divided clock %lu Hz after \"%s\"",
+	      hz / hpm, hw.log);
+}
+
 int clk_prepare_enable(struct clk *clk)
 {
 	clk->on++;
@@ -107,6 +137,7 @@ int clk_set_parent(struct clk *clk, struct clk *parent)
 	if (!hw.mux_stuck)
 		hw_mux_status();
 	hw_log("mux %s;", parent->name);
+	hw_check();
 	return 0;
 }
 
@@ -143,10 +174,19 @@ int clk_set_rate(struct clk *clk, unsigned long hz)
 		clk->hz = 528000000 / (528000000 / hz);
 		return 0;
 	}
+	/* The fault of the 5.10 port: the PLL moves under the running GPU */
+	CHECK(hw.cmu_g3d[0x60c / 4] == BIT(13), "clock changed under the GPU");
+	if (clk == &hw.hpm_div) {
+		/* As the clock framework: the smallest divider not above hz */
+		unsigned long ratio = (clk_get_rate(&hw.mux) + hz - 1) / hz;
+
+		hw.cmu_g3d[0x408 / 4] = ratio - 1;
+		hw_log("hpm %lu;", ratio);
+		hw_check();
+		return 0;
+	}
 	if (clk != &hw.pll)
 		return -EINVAL;
-	/* The fault of the 5.10 port: the PLL moves under the running GPU */
-	CHECK(hw.cmu_g3d[0x60c / 4] == BIT(13), "PLL changed under the GPU");
 	clk->hz = hz;
 	hw.cmu_top[0x1e0 / 4] = BIT(31) | (hw.pll_no_lock ? 0 : BIT(29));
 	hw_log("pll %lu;", hz);
@@ -160,14 +200,15 @@ int regulator_get_voltage(struct regulator *regulator)
 
 int regulator_set_voltage(struct regulator *regulator, int min_uv, int max_uv)
 {
-	CHECK(regulator == &hw.vdd && min_uv == max_uv, "wrong rail or range");
+	CHECK(min_uv == max_uv, "a range");
 	regulator->writes++;
 	if (max_uv > regulator->max_asked)
 		regulator->max_asked = max_uv;
-	hw_log("uv %d;", max_uv);
-	if (hw.uv_error)
+	hw_log("%s %d;", regulator == &hw.vmem ? "mem" : "uv", max_uv);
+	if (hw.uv_bad == regulator && hw.uv_error)
 		return hw.uv_error;
-	regulator->uv = hw.uv_stuck ? hw.uv_stuck : max_uv;
+	regulator->uv = hw.uv_bad == regulator ? hw.uv_stuck : max_uv;
+	hw_check();
 	return 0;
 }
 
@@ -247,12 +288,13 @@ static int start(int uv, int mem_uv)
 		.park = &hw.park,
 		.park_div = &hw.park_div,
 		.pll = &hw.pll,
+		.hpm_div = &hw.hpm_div,
 		.sysreg = &hw.sysreg,
 		.cmu_g3d = hw.cmu_g3d,
 		.cmu_top = hw.cmu_top,
 		.ema = &hw.ema,
-		.vdd = &hw.vdd,
-		.vmem = &hw.vmem,
+		.vdd.reg = &hw.vdd,
+		.vmem.reg = &hw.vmem,
 	};
 	return g3d8890_setup(&g, &g3d_table, &mem_table, EMA);
 }
@@ -282,10 +324,10 @@ static void test_default(void)
 {
 	static const enum g3d8890_use want[] = {
 		G3D8890_BASE, G3D8890_BASE, G3D8890_UPPER,
-		G3D8890_NO_MEM, G3D8890_NO_MEM, G3D8890_NO_MEM,
+		G3D8890_UPPER_MEM, G3D8890_UPPER_MEM, G3D8890_UPPER_MEM,
 	};
 	unsigned long hz;
-	char buf[400];
+	char buf[480];
 
 	CHECK(!start(600000, 750000), "setup fails");
 	uses(want);
@@ -309,24 +351,173 @@ static void test_unlocked(void)
 	unsigned long hz;
 
 	CHECK(!start(600000, 750000), "setup fails");
-	g.unlocked = true;
+	g.permit[G3D8890_PERMIT_VDD] = true;
 	step(ULONG_MAX, 419, "uv 618750;mux park;pll 419250000;mux pll;");
 	step(338000000, 338, "mux park;pll 338000000;mux pll;uv 600000;");
 	step(ULONG_MAX, 419, "uv 618750;mux park;pll 419250000;mux pll;");
-	g.unlocked = false;
+	g.permit[G3D8890_PERMIT_VDD] = false;
 	step(ULONG_MAX, 338, "mux park;pll 338000000;mux pll;uv 600000;");
 	CHECK(hw.vdd.uv == 600000, "rail left at %d uV", hw.vdd.uv);
 
-	g.unlocked = true;
+	g.permit[G3D8890_PERMIT_VDD] = true;
 	for (hz = 0; hz < 900000000; hz += 1000000)
 		g3d8890_set_rate(&g, hz);
 	CHECK(hw.vdd.max_asked == 618750, "asked for %d uV", hw.vdd.max_asked);
 }
 
+/* Both permissions: vdd_extra, vdd_g3d, clock; and back the other way */
+static void test_mem_unlocked(void)
+{
+	CHECK(!start(600000, 750000), "setup fails");
+	hw.watch = true;
+	g.permit[G3D8890_PERMIT_VMEM] = true;
+	step(ULONG_MAX, 338, "mux park;pll 338000000;mux pll;");
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	step(ULONG_MAX, 650,
+	     "mem 800000;uv 706250;mux park;hpm 3;pll 650000000;mux pll;");
+	step(600166666, 600, "mux park;pll 600166666;mux pll;uv 687500;");
+	step(546000000, 546, "mux park;pll 546000000;mux pll;uv 668750;");
+	step(419250000, 419,
+	     "mux park;hpm 2;pll 419250000;mux pll;uv 618750;mem 750000;");
+	step(546000000, 546,
+	     "mem 800000;uv 668750;mux park;hpm 3;pll 546000000;mux pll;");
+
+	/* Without the second permission as with the first alone */
+	g.permit[G3D8890_PERMIT_VMEM] = false;
+	step(ULONG_MAX, 419,
+	     "mux park;hpm 2;pll 419250000;mux pll;uv 618750;mem 750000;");
+
+	/* Without the first nothing is left of the second */
+	g.permit[G3D8890_PERMIT_VMEM] = true;
+	g3d8890_set_rate(&g, ULONG_MAX);
+	g.permit[G3D8890_PERMIT_VDD] = false;
+	step(ULONG_MAX, 338,
+	     "mux park;hpm 2;pll 338000000;mux pll;uv 600000;mem 750000;");
+	CHECK(hw.vdd.uv == 600000 && hw.vmem.uv == 750000,
+	      "rails left at %d and %d uV", hw.vdd.uv, hw.vmem.uv);
+}
+
+static void test_mem_failure(void)
+{
+	/* vdd_extra does not go up: vdd_g3d is not touched */
+	CHECK(!start(600000, 750000), "setup fails");
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	g.permit[G3D8890_PERMIT_VMEM] = true;
+	hw.uv_bad = &hw.vmem;
+	hw.uv_error = -EIO;
+	step(ULONG_MAX, 260, "mem 800000;");
+	step(ULONG_MAX, 338, "mux park;pll 338000000;mux pll;");
+	step(0, 260, "mux park;pll 260000000;mux pll;");
+	CHECK(!hw.vdd.writes && hw.vmem.writes == 1, "written again");
+
+	/* vdd_extra is up, vdd_g3d fails: no level above, no more writes */
+	CHECK(!start(600000, 750000), "setup fails");
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	g.permit[G3D8890_PERMIT_VMEM] = true;
+	hw.uv_bad = &hw.vdd;
+	hw.uv_stuck = 650000;
+	step(ULONG_MAX, 260, "mem 800000;uv 706250;");
+	step(ULONG_MAX, 338, "mux park;pll 338000000;mux pll;");
+	step(0, 260, "mux park;pll 260000000;mux pll;");
+
+	/* vdd_g3d does not come down: vdd_extra must stay above it */
+	CHECK(!start(600000, 750000), "setup fails");
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	g.permit[G3D8890_PERMIT_VMEM] = true;
+	g3d8890_set_rate(&g, ULONG_MAX);
+	hw.uv_bad = &hw.vdd;
+	hw.uv_error = -EIO;
+	step(0, 260, "mux park;hpm 2;pll 260000000;mux pll;uv 600000;");
+	CHECK(hw.vmem.uv == 800000, "vdd_extra at %d uV", hw.vmem.uv);
+	step(ULONG_MAX, 338, "mux park;pll 338000000;mux pll;");
+
+	/* vdd_extra does not come down */
+	CHECK(!start(600000, 750000), "setup fails");
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	g.permit[G3D8890_PERMIT_VMEM] = true;
+	g3d8890_set_rate(&g, ULONG_MAX);
+	hw.uv_bad = &hw.vmem;
+	hw.uv_error = -EIO;
+	step(0, 260,
+	     "mux park;hpm 2;pll 260000000;mux pll;uv 600000;mem 750000;");
+	step(ULONG_MAX, 338, "mux park;pll 338000000;mux pll;");
+
+	/* No lock on the way to 650 MHz: parked, with the rails up */
+	CHECK(!start(600000, 750000), "setup fails");
+	hw.watch = true;
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	g.permit[G3D8890_PERMIT_VMEM] = true;
+	hw.pll_no_lock = true;
+	step(ULONG_MAX, 260,
+	     "mem 800000;uv 706250;mux park;hpm 3;pll 650000000;");
+	CHECK(hw.mux.parent == &hw.park && hw.park.on, "no running clock");
+	step(0, 260, "");
+}
+
+/*
+ * Random requests, holds, permissions and faults. @mem: the second permission
+ * may be given, too. Without it vdd_extra must never be written.
+ */
+static void random_run(unsigned int seed, bool mem, bool faults)
+{
+	unsigned int i, top = 0;
+
+	CHECK(!start(600000, 750000), "setup fails");
+	hw.watch = !faults;
+	srand(seed);
+	for (i = 0; i < 2000; i++) {
+		hw.log[0] = '\0';
+		switch (rand() % 8) {
+		case 0:
+			g.permit[G3D8890_PERMIT_VDD] = rand() % 4;
+			break;
+		case 1:
+			g.permit[G3D8890_PERMIT_VMEM] = mem && rand() % 4;
+			break;
+		case 2:
+			g.hold = !(rand() % 4);
+			break;
+		case 3:
+			if (faults && !(rand() % 50)) {
+				hw.uv_bad = rand() % 2 ? &hw.vdd : &hw.vmem;
+				hw.uv_error = rand() % 2 ? -EIO : 0;
+				hw.uv_stuck = 600000 + 6250 * (rand() % 40);
+			}
+			break;
+		}
+		g3d8890_set_rate(&g, rand() % 700 * 1000000UL);
+		if (g.cur->mhz > top)
+			top = g.cur->mhz;
+	}
+	CHECK(top <= (mem ? 650 : 419), "reached %u MHz", top);
+	CHECK(faults || top == (mem ? 650 : 419), "only %u MHz", top);
+	CHECK(mem || !hw.vmem.writes, "vdd_extra written %u times",
+	      hw.vmem.writes);
+	CHECK(hw.vdd.max_asked <= 706250 && hw.vmem.max_asked <= 800000,
+	      "asked for %d and %d uV", hw.vdd.max_asked, hw.vmem.max_asked);
+	if (faults)
+		return;
+
+	/* Locked again: both rails as the boot loader left them */
+	g.permit[G3D8890_PERMIT_VDD] = false;
+	g.permit[G3D8890_PERMIT_VMEM] = false;
+	g3d8890_set_rate(&g, ULONG_MAX);
+	CHECK(hw.vdd.uv == 600000 && hw.vmem.uv == 750000,
+	      "rails left at %d and %d uV", hw.vdd.uv, hw.vmem.uv);
+}
+
+static void test_random(void)
+{
+	unsigned int seed;
+
+	for (seed = 0; seed < 400; seed++)
+		random_run(seed, seed & 1, seed & 2);
+}
+
 static void test_hold(void)
 {
 	CHECK(!start(600000, 750000), "setup fails");
-	g.unlocked = true;
+	g.permit[G3D8890_PERMIT_VDD] = true;
 	g3d8890_set_rate(&g, ULONG_MAX);
 	g.hold = true;
 	step(ULONG_MAX, 260, "mux park;pll 260000000;mux pll;uv 600000;");
@@ -337,17 +528,19 @@ static void test_voltage_failure(void)
 {
 	/* The write fails */
 	CHECK(!start(600000, 750000), "setup fails");
-	g.unlocked = true;
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	hw.uv_bad = &hw.vdd;
 	hw.uv_error = -EIO;
 	step(ULONG_MAX, 260, "uv 618750;");
-	hw.uv_error = 0;
+	hw.uv_bad = NULL;
 	step(ULONG_MAX, 338, "mux park;pll 338000000;mux pll;");
 	step(ULONG_MAX, 338, "");
 	CHECK(hw.vdd.writes == 1, "%u writes", hw.vdd.writes);
 
 	/* The rail does not take the value */
 	CHECK(!start(600000, 750000), "setup fails");
-	g.unlocked = true;
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	hw.uv_bad = &hw.vdd;
 	hw.uv_stuck = 612500;
 	step(ULONG_MAX, 260, "uv 618750;");
 	step(ULONG_MAX, 338, "mux park;pll 338000000;mux pll;");
@@ -355,8 +548,9 @@ static void test_voltage_failure(void)
 
 	/* The way down fails: the clock is slow already, the rail stays up */
 	CHECK(!start(600000, 750000), "setup fails");
-	g.unlocked = true;
+	g.permit[G3D8890_PERMIT_VDD] = true;
 	g3d8890_set_rate(&g, ULONG_MAX);
+	hw.uv_bad = &hw.vdd;
 	hw.uv_error = -EIO;
 	step(0, 260, "mux park;pll 260000000;mux pll;uv 600000;");
 	step(ULONG_MAX, 338, "mux park;pll 338000000;mux pll;");
@@ -377,7 +571,7 @@ static void test_clock_failure(void)
 
 	/* Same on the way down: the voltage of the old level stays */
 	CHECK(!start(600000, 750000), "setup fails");
-	g.unlocked = true;
+	g.permit[G3D8890_PERMIT_VDD] = true;
 	g3d8890_set_rate(&g, ULONG_MAX);
 	hw.pll_no_lock = true;
 	step(0, 419, "mux park;pll 260000000;");
@@ -398,16 +592,16 @@ static void test_found(void)
 		G3D8890_NO_MEM, G3D8890_NO_MEM, G3D8890_NO_MEM,
 		G3D8890_NO_MEM, G3D8890_NO_MEM, G3D8890_NO_MEM,
 	};
-	static const enum g3d8890_use mem_ok[] = {
-		G3D8890_BASE, G3D8890_BASE, G3D8890_UPPER,
-		G3D8890_NO_DIV, G3D8890_NO_DIV, G3D8890_NO_DIV,
-	};
 	static const enum g3d8890_use hungry[] = {
 		G3D8890_BASE, G3D8890_UPPER, G3D8890_OVER_LIMIT,
-		G3D8890_NO_MEM, G3D8890_NO_MEM, G3D8890_NO_MEM,
+		G3D8890_NO_MEM, G3D8890_UPPER_MEM, G3D8890_UPPER_MEM,
+	};
+	static const enum g3d8890_use other_div[] = {
+		G3D8890_NO_DIV, G3D8890_NO_DIV, G3D8890_NO_DIV,
+		G3D8890_NO_DIV, G3D8890_NO_DIV, G3D8890_NO_DIV,
 	};
 	struct g3d8890_found found = {
-		.uv = 600000, .mem_uv = 750000, .div = { 0, 4, 1, 3 },
+		.uv = 600000, .mem_uv = 750000, .div = { 0, 4, 3 },
 	};
 
 	CHECK(start(600000, -EIO), "vdd_extra unreadable, but scaling on");
@@ -421,25 +615,44 @@ static void test_found(void)
 	step(0, 260, "mux park;pll 260000000;mux pll;");
 	CHECK(!hw.vdd.writes, "voltage written");
 
-	CHECK(!start(600000, 850000), "setup fails");
-	uses(mem_ok);
+	/*
+	 * vdd_extra left up by a reset: the first permission still does not
+	 * open the levels that need it, and nothing lowers it.
+	 */
+	CHECK(!start(600000, 800000), "setup fails");
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	step(ULONG_MAX, 419, "uv 618750;mux park;pll 419250000;mux pll;");
+	g.permit[G3D8890_PERMIT_VMEM] = true;
+	step(ULONG_MAX, 650,
+	     "uv 706250;mux park;hpm 3;pll 650000000;mux pll;");
+	step(0, 260, "mux park;hpm 2;pll 260000000;mux pll;uv 600000;");
+	CHECK(!hw.vmem.writes, "vdd_extra written");
 
 	/* A chip that needs more than the limit allows */
 	set_tables();
 	g3d_table.uv[8] = 706250;
 	g3d_table.uv[7] = 712500;
+	mem_table.uv[5] = 806250;
 	g3d8890_choose(g.level, &g3d_table, &mem_table, &found);
 	uses(hungry);
+
+	set_tables();
+	found.div[1] = 3;
+	g3d8890_choose(g.level, &g3d_table, &mem_table, &found);
+	uses(other_div);
 }
 
 int main(void)
 {
 	test_default();
 	test_unlocked();
+	test_mem_unlocked();
+	test_mem_failure();
 	test_hold();
 	test_voltage_failure();
 	test_clock_failure();
 	test_found();
+	test_random();
 	printf("g3d_level_test: %s\n", failures ? "FAILED" : "ok");
 	return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

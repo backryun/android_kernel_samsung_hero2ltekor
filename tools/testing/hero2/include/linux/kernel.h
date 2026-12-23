@@ -13,4 +13,9 @@ static inline int max(int a, int b)
 	return a > b ? a : b;
 }
 
+static inline unsigned long DIV_ROUND_UP(unsigned long n, unsigned long d)
+{
+	return (n + d - 1) / d;
+}
+
 #endif
