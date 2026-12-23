@@ -73,9 +73,9 @@ static bool asv_limit = true;
 module_param(asv_limit, bool, 0444);
 MODULE_PARM_DESC(asv_limit, "Cap each cluster at the fastest level its ASV table enables, as Samsung's kernel does (default 1)");
 
-static unsigned int trace = 2;
+static unsigned int trace;
 module_param(trace, uint, 0444);
-MODULE_PARM_DESC(trace, "Log every register write of the first N transitions of each cluster (default 2)");
+MODULE_PARM_DESC(trace, "Log every register write of the first N transitions of each cluster (default 0)");
 
 #define FIN_KHZ			26000	/* OSCCLK */
 #define COLD_TEMP_MC		19000
