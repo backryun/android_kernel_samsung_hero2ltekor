@@ -10,10 +10,10 @@
  * lowest and highest value of the eight are kept: if they are far apart on a
  * quiet rail, the slots were not all set and the mean is worth nothing.
  *
- * Only the three registers of the ADC are written, and each byte is a transfer
- * of its own: Samsung's code writes the eight slots in one transfer, but what
- * follows ADC_DATA in the register map selects the source of the memory
- * voltage.
+ * Only the three registers of the ADC are written, and each byte written is a
+ * transfer of its own: Samsung's code writes the eight slots in one transfer,
+ * but what follows ADC_DATA in the register map selects the source of the
+ * memory voltage.
  */
 
 #include <linux/bitfield.h>
@@ -72,7 +72,7 @@ struct s2mps16_meter {
 };
 
 static int s2mps16_meter_measure(struct s2mps16_meter *m, u8 rail,
-				 unsigned int val[S2MPS16_ADC_SLOTS])
+				 u8 val[S2MPS16_ADC_SLOTS])
 {
 	unsigned int i;
 	int ret;
@@ -92,16 +92,15 @@ static int s2mps16_meter_measure(struct s2mps16_meter *m, u8 rail,
 	msleep(S2MPS16_ADC_ROUND_MS);
 
 	ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, S2MPS16_ADC_READ);
-	for (i = 0; !ret && i < S2MPS16_ADC_SLOTS; i++)
-		ret = regmap_read(m->map, S2MPS16_REG_ADC_DATA, &val[i]);
-
-	return ret;
+	/* One transfer, as in Samsung's code */
+	return ret ?: regmap_noinc_read(m->map, S2MPS16_REG_ADC_DATA, val,
+					S2MPS16_ADC_SLOTS);
 }
 
 static int s2mps16_meter_update(struct s2mps16_meter *m, int channel, long *ma)
 {
-	unsigned int val[S2MPS16_ADC_SLOTS], low = U32_MAX, high = 0, sum = 0;
-	unsigned int i, ua;
+	unsigned int i, ua, low = U32_MAX, high = 0, sum = 0;
+	u8 val[S2MPS16_ADC_SLOTS];
 	int ret, off;
 	u8 rail;
 
@@ -121,8 +120,8 @@ static int s2mps16_meter_update(struct s2mps16_meter *m, int channel, long *ma)
 
 	for (i = 0; i < S2MPS16_ADC_SLOTS; i++) {
 		sum += val[i];
-		low = min(low, val[i]);
-		high = max(high, val[i]);
+		low = min_t(unsigned int, low, val[i]);
+		high = max_t(unsigned int, high, val[i]);
 	}
 	m->lowest[channel] = DIV_ROUND_CLOSEST(low * ua, 1000);
 	m->highest[channel] = DIV_ROUND_CLOSEST(high * ua, 1000);
