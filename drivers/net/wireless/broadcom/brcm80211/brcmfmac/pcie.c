@@ -1074,16 +1074,37 @@ static int brcmf_pcie_ring_mb_ring_bell(void *ctx)
 }
 
 
+/*
+ * The device's position in a ring becomes an offset into its memory. Do not
+ * take one that is outside: a read over a link that is down gives all ones.
+ */
+static bool brcmf_pcie_ring_ptr_ok(struct brcmf_pcie_ringbuf *ring,
+				   const char *name, u16 ptr)
+{
+	struct brcmf_bus *bus = dev_get_drvdata(&ring->devinfo->pdev->dev);
+
+	if (ptr < ring->commonring.depth)
+		return true;
+
+	brcmf_err(bus, "ring %d: %s %u of %u from the device, ignored\n",
+		  ring->id, name, ptr, ring->commonring.depth);
+	return false;
+}
+
 static int brcmf_pcie_ring_mb_update_rptr(void *ctx)
 {
 	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
 	struct brcmf_pciedev_info *devinfo = ring->devinfo;
 	struct brcmf_commonring *commonring = &ring->commonring;
+	u16 ptr;
 
 	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
 		return -EIO;
 
-	commonring->r_ptr = devinfo->read_ptr(devinfo, ring->r_idx_addr);
+	ptr = devinfo->read_ptr(devinfo, ring->r_idx_addr);
+	if (!brcmf_pcie_ring_ptr_ok(ring, "r_ptr", ptr))
+		return -EIO;
+	commonring->r_ptr = ptr;
 
 	brcmf_dbg(PCIE, "R r_ptr %d (%d), ring %d\n", commonring->r_ptr,
 		  commonring->w_ptr, ring->id);
@@ -1097,11 +1118,15 @@ static int brcmf_pcie_ring_mb_update_wptr(void *ctx)
 	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
 	struct brcmf_pciedev_info *devinfo = ring->devinfo;
 	struct brcmf_commonring *commonring = &ring->commonring;
+	u16 ptr;
 
 	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
 		return -EIO;
 
-	commonring->w_ptr = devinfo->read_ptr(devinfo, ring->w_idx_addr);
+	ptr = devinfo->read_ptr(devinfo, ring->w_idx_addr);
+	if (!brcmf_pcie_ring_ptr_ok(ring, "w_ptr", ptr))
+		return -EIO;
+	commonring->w_ptr = ptr;
 
 	brcmf_dbg(PCIE, "R w_ptr %d (%d), ring %d\n", commonring->w_ptr,
 		  commonring->r_ptr, ring->id);
