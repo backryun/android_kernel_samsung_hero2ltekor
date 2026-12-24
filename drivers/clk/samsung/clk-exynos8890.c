@@ -11446,6 +11446,8 @@ struct exynos8890_blk {
 	bool suspended[2];
 	/* User muxes that were on the clock from CMU_TOP at the last suspend */
 	u32 user_mux_top;
+	/* If set: all of them as found, for those that were on OSCCLK already */
+	u32 *user_mux_raw;
 	/*
 	 * Camera blocks: every clock that comes into the block from CMU_TOP
 	 * runs while the first controller is resumed, as the boot loader
@@ -11478,6 +11480,8 @@ static const u16 exynos8890_mscl_user_mux[] = {
 	CLK_CON_MUX_ACLK_MSCL0_528_USER,
 	CLK_CON_MUX_ACLK_MSCL1_528_USER,
 };
+
+static u32 exynos8890_mscl_user_mux_raw[ARRAY_SIZE(exynos8890_mscl_user_mux)];
 
 static const u16 exynos8890_cam0_user_mux[] = {
 	CLK_CON_MUX_ACLK_CAM0_CSIS0_414_USER,
@@ -11556,6 +11560,7 @@ static struct exynos8890_blk exynos8890_blk[EXYNOS8890_NR_BLK] = {
 		.name = "MSCL",
 		.user_mux = exynos8890_mscl_user_mux,
 		.nr_user_mux = ARRAY_SIZE(exynos8890_mscl_user_mux),
+		.user_mux_raw = exynos8890_mscl_user_mux_raw,
 		.off_regs = mscl_off_regs,
 		.nr_off_regs = ARRAY_SIZE(mscl_off_regs),
 	},
@@ -11661,14 +11666,18 @@ EXYNOS8890_BLK_HOLD(isp1_hold, EXYNOS8890_BLK_ISP1,
 /*
  * The MSCL power domain goes off with the block when this is set. Not the
  * default until it has been seen on the phone. A write takes effect at once:
- * the controller is resumed and suspends again with the new setting.
+ * the controller is resumed and suspends again with the new setting. That goes
+ * through a clock of the block and not through runtime PM directly, because
+ * the clock framework holds its prepare lock while it waits for a resume, and
+ * the resume needs that lock.
  */
 static bool exynos8890_mscl_off;
 
 static int exynos8890_mscl_off_set(const char *val,
 				   const struct kernel_param *kp)
 {
-	struct device *dev;
+	struct samsung_clk_provider *ctx;
+	struct clk *clk;
 	bool off;
 	int ret;
 
@@ -11676,19 +11685,22 @@ static int exynos8890_mscl_off_set(const char *val,
 	if (ret)
 		return ret;
 
-	guard(mutex)(&exynos8890_blk_lock);
 	WRITE_ONCE(exynos8890_mscl_off, off);
 	/* On the command line there is no controller yet */
-	dev = exynos8890_blk[EXYNOS8890_BLK_MSCL].dev[0];
-	if (!dev)
+	ctx = exynos8890_blk[EXYNOS8890_BLK_MSCL].ctx[0];
+	if (!ctx)
 		return 0;
 
-	ret = pm_runtime_resume_and_get(dev);
-	if (ret)
-		return ret;
-	pm_runtime_put_sync(dev);
+	clk = clk_hw_get_clk(ctx->clk_data.hws[CLK_MOUT_MSCL_ACLK_MSCL0_528_USER],
+			     "mscl_off");
+	if (IS_ERR(clk))
+		return PTR_ERR(clk);
+	ret = clk_prepare(clk);
+	if (!ret)
+		clk_unprepare(clk);
+	clk_put(clk);
 
-	return 0;
+	return ret;
 }
 
 static const struct kernel_param_ops exynos8890_mscl_off_ops = {
@@ -11744,13 +11756,18 @@ static void exynos8890_blk_user_muxes(struct device *dev, bool top)
 		if (!i)
 			first[0] = val;
 		if (top) {
-			if (!(blk->user_mux_top & BIT(i)))
+			if (!(blk->user_mux_top & BIT(i))) {
+				if (blk->user_mux_raw)
+					writel(blk->user_mux_raw[i], reg);
 				continue;
+			}
 			val &= ~EXYNOS8890_USER_MUX_PARKED;
 			writel(val, reg);
 			val |= EXYNOS8890_USER_MUX_SELECT;
 			writel(val, reg);
 		} else {
+			if (blk->user_mux_raw)
+				blk->user_mux_raw[i] = val;
 			if (val & EXYNOS8890_USER_MUX_SELECT)
 				blk->user_mux_top |= BIT(i);
 			else

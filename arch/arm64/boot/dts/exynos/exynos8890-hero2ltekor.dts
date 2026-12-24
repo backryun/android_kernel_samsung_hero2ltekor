@@ -1829,8 +1829,8 @@
 
 /*
  * Scalers: MSCL with its clock controller and the sysmmus of the two
- * scalers. The domain is on from the boot loader and kept on
- * (exynos-pm-domains.c). The display HAL puts camera and video layers
+ * scalers. The domain is on from the boot loader and stays on unless
+ * clk_exynos8890.mscl_off is set. The display HAL puts camera and video layers
  * through /dev/video50, the camera HAL uses the scalers too.
  */
 &cmu_mscl {
