@@ -12,6 +12,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -71,7 +72,17 @@ struct exynos_lpass {
 	struct regmap *top;
 	struct clk *sfr0_clk;
 	const struct exynos_lpass_variant *variant;
+
+	/* with keep_clocks only */
+	struct clk *mux;	/* source of the whole block: @osc or @pll */
+	struct clk *osc;
+	struct clk *pll;
+	bool pll_released;
 };
+
+static bool pll_off_in_sleep;
+module_param(pll_off_in_sleep, bool, 0644);
+MODULE_PARM_DESC(pll_off_in_sleep, "Stop the audio PLL in system sleep (default N)");
 
 static void exynos_lpass_core_sw_reset(struct exynos_lpass *lpass, int mask)
 {
@@ -86,6 +97,57 @@ static void exynos_lpass_core_sw_reset(struct exynos_lpass *lpass, int mask)
 
 	val |= mask;
 	regmap_write(lpass->top, SFR_LPASS_CORE_SW_RESET, val);
+}
+
+/*
+ * Run the block from the oscillator in system sleep, so that its PLL can stop.
+ *
+ * No gate of the block is touched. The path to the registers of its clock
+ * controller needs PCLK_SFR0, which Samsung's code never switches off either;
+ * with that gate closed the next access is an external abort.
+ *
+ * The PLL is one of the clocks the probe enabled. This gives that reference
+ * back and takes it again after sleep.
+ */
+static void exynos_lpass_pll_sleep(struct device *dev,
+				   struct exynos_lpass *lpass)
+{
+	int ret;
+
+	/* Still released if the PLL did not lock after the last sleep */
+	if (!lpass->pll || !pll_off_in_sleep || lpass->pll_released)
+		return;
+
+	ret = clk_set_parent(lpass->mux, lpass->osc);
+	if (ret) {
+		dev_warn(dev, "the PLL stays on in sleep: %d\n", ret);
+		return;
+	}
+	/* The switch takes a few cycles of both clocks */
+	udelay(10);
+	clk_disable_unprepare(lpass->pll);
+	lpass->pll_released = true;
+	/* Someone else may still hold it */
+	dev_info_once(dev, "PLL %s in sleep\n",
+		      __clk_is_enabled(lpass->pll) ? "still on" : "off");
+}
+
+static void exynos_lpass_pll_wake(struct device *dev,
+				  struct exynos_lpass *lpass)
+{
+	int ret;
+
+	if (!lpass->pll_released)
+		return;
+
+	/* Waits for the lock. On failure the block stays on the oscillator. */
+	ret = clk_prepare_enable(lpass->pll);
+	if (!ret) {
+		lpass->pll_released = false;
+		ret = clk_set_parent(lpass->mux, lpass->pll);
+	}
+	if (ret)
+		dev_err(dev, "no audio PLL after sleep: %d\n", ret);
 }
 
 static void exynos_lpass_enable(struct exynos_lpass *lpass)
@@ -165,6 +227,16 @@ static int exynos_lpass_probe(struct platform_device *pdev)
 	if (lpass->variant->keep_clocks) {
 		struct clk_bulk_data *clks;
 
+		lpass->mux = devm_clk_get(dev, "mux");
+		if (IS_ERR(lpass->mux))
+			return dev_err_probe(dev, PTR_ERR(lpass->mux), "mux\n");
+		lpass->osc = devm_clk_get(dev, "oscclk");
+		if (IS_ERR(lpass->osc))
+			return dev_err_probe(dev, PTR_ERR(lpass->osc), "oscclk\n");
+		lpass->pll = devm_clk_get(dev, "pll");
+		if (IS_ERR(lpass->pll))
+			return dev_err_probe(dev, PTR_ERR(lpass->pll), "pll\n");
+
 		ret = devm_clk_bulk_get_all_enabled(dev, &clks);
 		if (ret < 0)
 			return dev_err_probe(dev, ret,
@@ -188,6 +260,7 @@ static int __maybe_unused exynos_lpass_suspend(struct device *dev)
 	struct exynos_lpass *lpass = dev_get_drvdata(dev);
 
 	exynos_lpass_disable(lpass);
+	exynos_lpass_pll_sleep(dev, lpass);
 
 	return 0;
 }
@@ -196,6 +269,7 @@ static int __maybe_unused exynos_lpass_resume(struct device *dev)
 {
 	struct exynos_lpass *lpass = dev_get_drvdata(dev);
 
+	exynos_lpass_pll_wake(dev, lpass);
 	exynos_lpass_enable(lpass);
 
 	return 0;
