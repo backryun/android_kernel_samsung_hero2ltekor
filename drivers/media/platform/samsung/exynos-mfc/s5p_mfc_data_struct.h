@@ -192,6 +192,7 @@ struct s5p_mfc_pm {
 	atomic_t	power;
 	struct device	*device;
 	spinlock_t	clklock;
+	struct wakeup_source *stuck_ws; /* HERO2: held once bus_stuck is set */
 
 	int clock_on_steps;
 	int clock_off_steps;

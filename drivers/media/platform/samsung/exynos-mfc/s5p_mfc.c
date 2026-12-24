@@ -3003,7 +3003,9 @@ static int s5p_mfc_suspend(struct device *dev)
 	/*
 	 * HERO2: system sleep switches the sysmmu and the power domain off
 	 * whatever the references say, see bus_stuck. Staying awake until the
-	 * next boot costs battery, a hung bus costs the running system.
+	 * next boot costs battery, a hung bus costs the running system. The
+	 * wakeup source held since then keeps Android from trying; this is for
+	 * a sleep that does not ask for wakeup sources.
 	 */
 	if (m_dev->bus_stuck) {
 		dev_err(dev, "the bus side is stuck: no system sleep until the next boot\n");
