@@ -68,6 +68,7 @@ static const struct mfd_cell s2mps15_devs[] = {
 static const struct mfd_cell s2mps16_devs[] = {
 	MFD_CELL_NAME("s2mps16-regulator"),
 	MFD_CELL_NAME("s2mps16-rtc"),
+	MFD_CELL_NAME("s2mps16-meter"),
 	MFD_CELL_OF("s2mps16-clk", NULL, NULL, 0, 0, "samsung,s2mps16-clk"),
 };
 
