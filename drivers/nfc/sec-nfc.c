@@ -29,6 +29,7 @@ struct sec_nfc {
 	struct gpio_desc *en;
 	struct gpio_desc *wake;
 	struct gpio_desc *req;
+	struct gpio_desc *data;	/* the level of the data interrupt */
 	struct clk *clk;
 	struct mutex clk_lock;
 	int clk_irq;
@@ -95,6 +96,16 @@ static irqreturn_t sec_nfc_clk_irq(int irq, void *data)
 static irqreturn_t sec_nfc_irq(int irq, void *data)
 {
 	struct sec_nfc *nfc = data;
+
+	/*
+	 * The chip holds the line until its data has been read. A pulse that
+	 * is over already announces nothing and must not keep the phone awake
+	 * (Samsung: "Warning,irq-gpio state is low").
+	 */
+	if (nfc->data && !gpiod_get_value(nfc->data)) {
+		dev_dbg(&nfc->client->dev, "pulse without data\n");
+		return IRQ_HANDLED;
+	}
 
 	/* Discard the power-up pulse before the first command. */
 	if (READ_ONCE(nfc->armed)) {
@@ -166,6 +177,9 @@ static long sec_nfc_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 		if (!nfc->powered)
 			return -EHOSTDOWN;
 		gpiod_set_value_cansleep(nfc->wake, cmd == SEC_NFC_WAKEUP);
+		/* The HAL is done with the last data, as in Samsung's driver */
+		if (cmd == SEC_NFC_SLEEP)
+			pm_relax(&nfc->client->dev);
 		return 0;
 	default:
 		return -ENOTTY;
@@ -305,6 +319,9 @@ static int sec_nfc_probe(struct i2c_client *client)
 	nfc->req = devm_gpiod_get(dev, "clk-req", GPIOD_IN);
 	if (IS_ERR(nfc->req))
 		return dev_err_probe(dev, PTR_ERR(nfc->req), "clock request GPIO\n");
+	nfc->data = devm_gpiod_get_optional(dev, "data-ready", GPIOD_IN);
+	if (IS_ERR(nfc->data))
+		return dev_err_probe(dev, PTR_ERR(nfc->data), "data ready GPIO\n");
 	nfc->clk = devm_clk_get(dev, NULL);
 	if (IS_ERR(nfc->clk))
 		return dev_err_probe(dev, PTR_ERR(nfc->clk), "reference clock\n");
