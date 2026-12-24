@@ -10,6 +10,7 @@
 
 #define SDMMC_CLKSEL			0x09C
 #define SDMMC_CLKSEL64			0x0A8
+#define SDMMC_FORCE_CLK_STOP		0x0b0
 
 /* Extended Register's Offset */
 #define SDMMC_HS400_DQS_EN		0x180
@@ -65,5 +66,8 @@
 
 /* Minimal required clock frequency for cclkin, unit: HZ */
 #define EXYNOS_CCLKIN_MIN	50000000
+
+/* SDMMC_FORCE_CLK_STOP */
+#define SDMMC_HWACG_CONTROL		BIT(4)
 
 #endif /* _DW_MMC_EXYNOS_H_ */
