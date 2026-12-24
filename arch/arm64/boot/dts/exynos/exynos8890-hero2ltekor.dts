@@ -99,8 +99,7 @@
 
 		/*
 		 * The panel is left running by the bootloader. Its supplies
-		 * (MAX77838) have no consumer yet; see the PMIC node for how
-		 * they are kept on.
+		 * (MAX77838) are taken by the DSIM driver at probe.
 		 */
 		framebuffer@e2a00000 {
 			compatible = "simple-framebuffer";
@@ -3051,10 +3050,11 @@
 
 /*
  * MAX77838: panel supplies (ldo1, ldo3, buck; boot-on in the stock device
- * tree) and the heart rate sensor supplies (ldo2, ldo4).  The panel runs from
- * the boot loader's setup; same approach as for the S2MPB02 above.  The stock
- * device tree fixes ldo1/ldo2 at 1.8 V, ldo3 at 3.0 V, ldo4 at 3.3 V and the
- * buck at 1.6 V.
+ * tree) and the heart rate sensor supplies (ldo2, ldo4).  The boot loader
+ * leaves ldo1 and ldo3 on and the others off; the display driver switches the
+ * two with the screen.  The stock device tree fixes ldo1/ldo2 at 1.8 V, ldo3
+ * at 3.0 V, ldo4 at 3.3 V and the buck at 1.6 V; no voltage is described here,
+ * so none is written.
  */
 &hsi2c_10 {
 	status = "okay";
@@ -3062,11 +3062,11 @@
 	pmic@60 {
 		compatible = "maxim,max77838";
 		reg = <0x60>;
-		hero2,keep-boot-state;
 
 		regulators {
 			max77838_ldo1: ldo1 {
 				regulator-name = "vdd_1p8_ddi";
+				regulator-boot-on;
 			};
 
 			max77838_ldo2: ldo2 {
@@ -3075,6 +3075,7 @@
 
 			max77838_ldo3: ldo3 {
 				regulator-name = "vdd_3p0_ddi";
+				regulator-boot-on;
 			};
 
 			max77838_ldo4: ldo4 {

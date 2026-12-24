@@ -579,6 +579,11 @@ static int dsim_reset_panel(struct dsim_device *dsim)
 	return 0;
 }
 
+/* To compare the current with the screen off; the panel stays in reset. */
+static bool keep_panel_power;
+module_param(keep_panel_power, bool, 0644);
+MODULE_PARM_DESC(keep_panel_power, "Leave the panel supplies on while the screen is off");
+
 static int dsim_set_panel_power(struct dsim_device *dsim, bool on)
 {
 	struct dsim_resources *res = &dsim->res;
@@ -623,6 +628,8 @@ static int dsim_set_panel_power(struct dsim_device *dsim, bool on)
 		}
 	} else {
 		gpiod_direction_output_raw(res->lcd_reset, 0);
+		if (keep_panel_power)
+			return 0;
 
 		if (res->regulator_30V) {
 			if (res->on_30V) {
