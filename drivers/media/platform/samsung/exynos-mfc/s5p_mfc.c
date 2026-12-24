@@ -169,7 +169,8 @@ static void s5p_mfc_check_and_stop_hw(struct s5p_mfc_dev *dev)
  * hw_dead set no further command is sent and no wait for an interrupt is
  * started, so stop_streaming and release return at once and the last
  * release powers the block off. The next first open loads and starts the
- * firmware again.
+ * firmware again. Not so when the bus side does not become idle: then
+ * everything stays on and closed, see bus_stuck.
  */
 static void __s5p_mfc_hw_dead(struct s5p_mfc_dev *dev, const char *why)
 {
@@ -2403,7 +2404,8 @@ static int s5p_mfc_release(struct file *file)
 	dev->num_inst--;
 
 	if (dev->num_inst == 0) {
-		s5p_mfc_deinit_hw(dev);
+		if (!dev->bus_stuck)
+			s5p_mfc_deinit_hw(dev);
 		timer_delete_sync(&dev->watchdog_timer);
 
 		flush_workqueue(dev->sched_wq);
@@ -2414,7 +2416,10 @@ static int s5p_mfc_release(struct file *file)
 		s5p_mfc_release_dev_context_buffer(dev);
 		dev->drm_fw_status = 0;
 
-		if (dev->hw_dead) {
+		if (dev->bus_stuck) {
+			/* the next open is refused */
+			dev->hw_dead = true;
+		} else if (dev->hw_dead) {
 			dev->hw_dead = false;
 			dev_info(dev->device, "last instance closed after a hardware stop: the next open starts the firmware again\n");
 		}
@@ -2993,6 +2998,16 @@ static int s5p_mfc_suspend(struct device *dev)
 	if (!m_dev) {
 		mfc_err("no mfc device to run\n");
 		return -EINVAL;
+	}
+
+	/*
+	 * HERO2: system sleep switches the sysmmu and the power domain off
+	 * whatever the references say, see bus_stuck. Staying awake until the
+	 * next boot costs battery, a hung bus costs the running system.
+	 */
+	if (m_dev->bus_stuck) {
+		dev_err(dev, "the bus side is stuck: no system sleep until the next boot\n");
+		return -EBUSY;
 	}
 
 	if (m_dev->num_inst == 0 || m_dev->hw_dead)

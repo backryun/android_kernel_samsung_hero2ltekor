@@ -257,6 +257,7 @@ void s5p_mfc_clock_off(struct s5p_mfc_dev *dev)
 			do {
 				if (time_after(jiffies, timeout)) {
 					mfc_err_dev("Timeout while resetting MFC.\n");
+					dev->bus_stuck = true;
 					break;
 				}
 				val = MFC_READL(S5P_FIMV_MFC_BUS_RESET_CTRL);
@@ -276,7 +277,9 @@ void s5p_mfc_clock_off(struct s5p_mfc_dev *dev)
 		dev->pm.clock_off_steps |= 0x1 << 4;
 	} else {
 		dev->pm.clock_off_steps |= 0x1 << 7;
-		clk_disable(dev->pm.clock);
+		/* HERO2: see bus_stuck */
+		if (!dev->bus_stuck)
+			clk_disable(dev->pm.clock);
 	}
 	dev->pm.clock_off_steps |= 0x1 << 8;
 	state = atomic_read(&dev->clk_ref);
@@ -306,6 +309,12 @@ int s5p_mfc_power_off(struct s5p_mfc_dev *dev)
 	int ret;
 
 	MFC_TRACE_DEV("++ Power off\n");
+
+	/* HERO2: the runtime PM reference is kept on purpose */
+	if (dev->bus_stuck) {
+		dev_err(dev->device, "the bus side is stuck: left powered, no video codec until the next boot\n");
+		return 0;
+	}
 
 	atomic_set(&dev->pm.power, 0);
 
