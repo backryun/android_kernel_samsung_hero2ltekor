@@ -542,6 +542,13 @@ static int exynos8890_ufs_drv_init(struct exynos_ufs *ufs)
 	attr->pa_tactivate = 0;
 	attr->pa_hibern8time = 0;
 
+	/*
+	 * ufs-cap-clk-gating and ufs-cap-hibern8-with-clk-gating in the stock
+	 * device tree. exynos8890_ufs_post_link() keeps it off for now.
+	 */
+	ufs->hba->caps |= UFSHCD_CAP_CLK_GATING |
+			  UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;
+
 	/* before the core allocates the command descriptors */
 	ufshcd_set_sg_entry_size(ufs->hba, EXYNOS8890_FMP_SG_ENTRY_SIZE);
 
@@ -604,6 +611,8 @@ static int exynos8890_ufs_pre_link_late(struct exynos_ufs *ufs)
 	return 0;
 }
 
+static bool exynos8890_clkgate_held;
+
 static int exynos8890_ufs_post_link(struct exynos_ufs *ufs)
 {
 	struct exynos_ufs_uic_attr *attr = ufs->drv_data->uic_attr;
@@ -626,6 +635,20 @@ static int exynos8890_ufs_post_link(struct exynos_ufs *ufs)
 	exynos_ufs_enable_dbg_mode(hba);
 	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_SAVECONFIGTIME), 0x7d0);
 	exynos_ufs_disable_dbg_mode(hba);
+
+	/*
+	 * No clock gating during the boot, as if somebody had written 0 to
+	 * clkgate_enable. Only at the first link-up: a later one is the
+	 * recovery from an error and must not change what was asked for.
+	 */
+	if (!exynos8890_clkgate_held) {
+		guard(spinlock_irqsave)(&hba->clk_gating.lock);
+		exynos8890_clkgate_held = true;
+		if (hba->clk_gating.is_enabled) {
+			hba->clk_gating.active_reqs++;
+			hba->clk_gating.is_enabled = false;
+		}
+	}
 
 	return 0;
 }
