@@ -38,8 +38,7 @@ struct s5p_mfc_dmabuf {
 	struct sg_table *sgt;
 	dma_addr_t dma_addr;
 	unsigned long size;
-	enum dma_data_direction dir;	 /* of the queue: cache synchronisation */
-	enum dma_data_direction map_dir; /* of the mapping, s5p_mfc_dmabuf_map() */
+	enum dma_data_direction dir;
 	struct iosys_map map;
 	bool vmapped;
 };
@@ -58,9 +57,8 @@ static void *s5p_mfc_dmabuf_attach(struct vb2_buffer *vb, struct device *dev,
 
 	buf->dev = dev;
 	buf->size = size;
+	/* For the cache synchronisation only; see s5p_mfc_dmabuf_map() */
 	buf->dir = vb->vb2_queue->dma_dir;
-	buf->map_dir = buf->dir == DMA_TO_DEVICE ? DMA_TO_DEVICE :
-						   DMA_BIDIRECTIONAL;
 	buf->att = dma_buf_attach(dbuf, dev);
 	if (IS_ERR(buf->att)) {
 		void *err = ERR_CAST(buf->att);
@@ -68,6 +66,19 @@ static void *s5p_mfc_dmabuf_attach(struct vb2_buffer *vb, struct device *dev,
 		kfree(buf);
 		return err;
 	}
+
+	/*
+	 * The mapping is DMA_BIDIRECTIONAL, and undoing such a mapping
+	 * invalidates the CPU caches of the buffer.  videobuf2 undoes it late:
+	 * when another dma-buf is queued with the same index.  User space owns
+	 * the buffer again by then and may be writing the next frame into it;
+	 * what it had written so far was thrown away, and the decoder read the
+	 * previous contents.  So the mapping of what user space fills leaves
+	 * the caches alone, and s5p_mfc_mem_prepare() writes them back each
+	 * time the buffer is queued.
+	 */
+	if (buf->dir == DMA_TO_DEVICE)
+		buf->att->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
 
 	return buf;
 }
@@ -85,22 +96,17 @@ static int s5p_mfc_dmabuf_map(void *priv)
 		return 0;
 
 	/*
-	 * What the device fills is mapped readable and writable.  The
-	 * direction becomes the permission of the IOMMU mapping (the
+	 * Always readable and writable for the device, whatever the queue.
+	 * The direction becomes the permission of the IOMMU mapping (the
 	 * exynos-iommu driver gives a v5+ sysmmu read-only or write-only
 	 * pages; Samsung's own IOMMU code mapped everything both ways), and
 	 * the decoder reads the frames it has written: they are its reference
 	 * pictures. A capture buffer mapped DMA_FROM_DEVICE ends in "[READ]
-	 * ACCESS PROTECTION FAULT" at the second frame of a stream.
-	 *
-	 * What the device only reads must be mapped DMA_TO_DEVICE.  Undoing
-	 * any other mapping invalidates the CPU caches of the buffer, and
-	 * videobuf2 undoes it late: when another dma-buf is queued with the
-	 * same index.  User space owns the buffer again by then and may be
-	 * writing the next frame into it; what it had written so far was
-	 * thrown away, and the decoder read the previous contents.
+	 * ACCESS PROTECTION FAULT" at the second frame of a stream.  With the
+	 * bitstream mapped DMA_TO_DEVICE an H.264 stream of the size of the
+	 * screen ended in "[WRITE] ACCESS PROTECTION FAULT".
 	 */
-	sgt = dma_buf_map_attachment_unlocked(buf->att, buf->map_dir);
+	sgt = dma_buf_map_attachment_unlocked(buf->att, DMA_BIDIRECTIONAL);
 	if (IS_ERR(sgt)) {
 		dev_err(buf->dev, "cannot map a dma-buf for the device (%ld)\n",
 			PTR_ERR(sgt));
@@ -120,7 +126,7 @@ static int s5p_mfc_dmabuf_map(void *priv)
 			"dma-buf is not contiguous for the device: %lu of %lu bytes\n",
 			len, buf->size);
 		dma_buf_unmap_attachment_unlocked(buf->att, sgt,
-						  buf->map_dir);
+						  DMA_BIDIRECTIONAL);
 		return -EFAULT;
 	}
 
@@ -137,7 +143,8 @@ static void s5p_mfc_dmabuf_unmap(void *priv)
 	if (!buf->sgt)
 		return;
 
-	dma_buf_unmap_attachment_unlocked(buf->att, buf->sgt, buf->map_dir);
+	dma_buf_unmap_attachment_unlocked(buf->att, buf->sgt,
+					  DMA_BIDIRECTIONAL);
 	buf->sgt = NULL;
 	buf->dma_addr = 0;
 }
