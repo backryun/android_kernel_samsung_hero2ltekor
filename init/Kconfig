@@ -533,15 +533,9 @@ config HAVE_ARCH_AUDITSYSCALL
 	bool
 
 config AUDITSYSCALL
-	bool "System call auditing"
-	default y
+	def_bool y
 	depends on AUDIT && HAVE_ARCH_AUDITSYSCALL
 	select FSNOTIFY
-	help
-	  Lets audit rules match system calls, and adds a record of the
-	  system call to other records. Once a daemon has enabled auditing,
-	  every system call of a task takes the slow path for it, also
-	  without any rule. The log of SELinux denials does not need it.
 
 source "kernel/irq/Kconfig"
 source "kernel/time/Kconfig"
