@@ -52,6 +52,7 @@
 /* CMU_G3D; the status registers show the selected input one-hot */
 #define DIV_SCLK_HPM_G3D	0x0408
 #define HPM_RATIO		GENMASK(1, 0)
+#define STAT_MUX_G3D_PLL_USER	0x0600
 #define STAT_MUX_BUS_PLL_USER	0x0604
 #define STAT_MUX_G3D		0x060c
 #define STAT_MUX_INPUT(n)	BIT(12 + (n))
@@ -240,6 +241,12 @@ static int g3d8890_wait(void __iomem *reg, u32 mask, u32 want)
 				  POLL_TIMEOUT_US);
 }
 
+static int g3d8890_wait_pll(struct g3d8890 *g)
+{
+	return g3d8890_wait(g->cmu_top + G3D_PLL_CON0, PLL_ENABLE | PLL_LOCKED,
+			    PLL_ENABLE | PLL_LOCKED);
+}
+
 /* The clock framework does not wait until a mux has really switched */
 static int g3d8890_set_mux(struct g3d8890 *g, struct clk *parent, int input)
 {
@@ -289,8 +296,7 @@ static int g3d8890_set_clock(struct g3d8890 *g, const struct g3d8890_level *to)
 	if (ret)
 		return ret;
 	/* Nor does it report a PLL that did not lock */
-	ret = g3d8890_wait(g->cmu_top + G3D_PLL_CON0, PLL_ENABLE | PLL_LOCKED,
-			   PLL_ENABLE | PLL_LOCKED);
+	ret = g3d8890_wait_pll(g);
 	if (ret)
 		return ret;
 	if (clk_get_rate(g->pll) != to->hz)
@@ -367,7 +373,9 @@ static const struct g3d8890_level *g3d8890_pick(const struct g3d8890 *g,
 const struct g3d8890_level *g3d8890_set_rate(struct g3d8890 *g,
 					     unsigned long hz)
 {
-	const struct g3d8890_level *to = g3d8890_pick(g, hz);
+	/* Without its PLL the GPU is at that level already, but the rails move */
+	const struct g3d8890_level *to = g->asleep ? g->boot :
+						     g3d8890_pick(g, hz);
 	int uv = max(to->uv + g3d8890_margin(g), g->found.uv);
 	int mem_uv = max(to->mem_uv, g->found.mem_uv);
 	int ret;
@@ -394,6 +402,62 @@ const struct g3d8890_level *g3d8890_set_rate(struct g3d8890 *g,
 	if (!g3d8890_set_rail(g, &g->vdd, uv))
 		g3d8890_set_rail(g, &g->vmem, mem_uv);
 	return to;
+}
+
+/* The input of the block: 0 the oscillator, 1 G3D_PLL */
+static int g3d8890_set_input(struct g3d8890 *g, int input)
+{
+	int ret = clk_set_parent(g->pll_user, input ? g->pll : g->osc);
+
+	if (ret)
+		return ret;
+	return g3d8890_wait(g->cmu_g3d + STAT_MUX_G3D_PLL_USER, STAT_MUX_MASK,
+			    STAT_MUX_INPUT(input));
+}
+
+/*
+ * For a GPU that is off and at the boot loader's level: the block goes to the
+ * 26 MHz oscillator and G3D_PLL stops, the first half of what Samsung's kernel
+ * does with an idle GPU (g3d_prev() in S5E8890-pmu.c). The block keeps its
+ * power and a clock: its registers answer and nothing in it is lost.
+ */
+int g3d8890_sleep(struct g3d8890 *g)
+{
+	int ret;
+
+	if (g->clk_failed || g->cur != g->boot)
+		return -EBUSY;
+
+	ret = g3d8890_set_input(g, 0);
+	if (ret) {
+		/* The PLL still runs, so either input of the mux is alive */
+		g->clk_failed = true;
+		dev_err(g->dev, "exynos8890: no switch to the oscillator (%d), the clock stays as it is until reboot\n",
+			ret);
+		return ret;
+	}
+	clk_disable_unprepare(g->pll);
+	g->asleep = true;
+	return 0;
+}
+
+int g3d8890_wake(struct g3d8890 *g)
+{
+	int ret;
+
+	ret = clk_prepare_enable(g->pll);
+	if (!ret)
+		ret = g3d8890_wait_pll(g);
+	if (!ret)
+		ret = g3d8890_set_input(g, 1);
+	g->asleep = false;
+	if (ret) {
+		g->clk_failed = true;
+		dev_err(g->dev, "exynos8890: G3D_PLL does not come back (%d, CON0 %#x), the GPU stays at %lu Hz until reboot\n",
+			ret, readl(g->cmu_top + G3D_PLL_CON0),
+			clk_get_rate(g->mux));
+	}
+	return ret;
 }
 
 /* The PLL rate behind an ECT value, which has whole kHz only */
@@ -493,7 +557,10 @@ int g3d8890_setup(struct g3d8890 *g, const struct exynos8890_domain_table *g3d,
 		return -EOPNOTSUPP;
 	g->cur = g->boot;
 
-	/* Never off: the framework would stop it whenever the GPU is parked */
+	/*
+	 * On but for g3d8890_sleep(): the framework would stop it whenever the
+	 * GPU is parked.
+	 */
 	ret = clk_prepare_enable(g->pll);
 	if (ret)
 		return ret;

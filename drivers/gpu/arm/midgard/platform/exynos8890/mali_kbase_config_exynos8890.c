@@ -13,9 +13,10 @@
  *    exynos8890_mem_unlock next to it.
  *  - probe: checks in the PMU (read only) that the G3D power domain is on and
  *    refuses to go on when it is not, then prints the clock the GPU runs from.
- *  - power on/off callbacks: no hardware access. The GPU clock gate is held
- *    by the core driver from probe to remove, the G3D power domain is left
- *    as the boot loader set it.
+ *  - power on/off callbacks: no hardware access by default. The GPU clock gate
+ *    is held by the core driver from probe to remove, the G3D power domain is
+ *    left as the boot loader set it. With exynos8890_idle_clock a GPU that
+ *    has been off for 50 ms goes to the 26 MHz oscillator and its PLL stops.
  *
  * What it deliberately does not do: no power domain switching, none of
  * Samsung's gpu_control sysfs files, no protected mode.
@@ -30,6 +31,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/pm_opp.h>
+#include <linux/pm_runtime.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -91,6 +93,15 @@ module_param(exynos8890_osc_clock, bool, 0444);
 MODULE_PARM_DESC(exynos8890_osc_clock,
 		 "Switch the G3D clock to the 26 MHz oscillator at probe");
 
+/* GPU_RUNTIME_PM_DELAY_TIME of Samsung's driver */
+#define EXYNOS8890_IDLE_MS		50
+
+static bool exynos8890_idle_clock;
+static unsigned int exynos8890_idle_count;
+module_param(exynos8890_idle_count, uint, 0444);
+MODULE_PARM_DESC(exynos8890_idle_count,
+		 "How often the idle GPU went to the oscillator");
+
 struct exynos8890_gpu {
 	struct kbase_device *kbdev;
 	struct regmap *pmu;
@@ -106,6 +117,17 @@ struct exynos8890_gpu {
 	struct kbasep_pm_metrics metrics;
 	struct delayed_work cold_work;
 	struct notifier_block reboot_nb;
+
+	/*
+	 * The runtime PM reference of the GPU, held unless the GPU is off and
+	 * exynos8890_idle_clock is set. A suspended device means: no devfreq,
+	 * and the block on the oscillator if that worked.
+	 */
+	struct mutex idle_lock;
+	bool idle_ready;	/* clock scaling is there to be stopped */
+	bool gpu_off;
+	bool released;
+	bool scaling_stopped;	/* only touched by the runtime PM callbacks */
 };
 
 /* The GPU that the unlock parameters act on */
@@ -228,7 +250,10 @@ static int exynos8890_dvfs_status(struct device *dev,
 /* The clock itself: after a failed step it is not the rate of a level */
 static int exynos8890_dvfs_cur_freq(struct device *dev, unsigned long *freq)
 {
-	*freq = clk_get_rate(exynos8890_dev_to_gpu(dev)->kbdev->clock);
+	struct exynos8890_gpu *gpu = exynos8890_dev_to_gpu(dev);
+
+	*freq = gpu->g3d.asleep ? gpu->g3d.cur->hz :
+				  clk_get_rate(gpu->kbdev->clock);
 	return 0;
 }
 
@@ -271,6 +296,43 @@ static void exynos8890_dvfs_cold_fn(struct work_struct *work)
 			   msecs_to_jiffies(EXYNOS8890_COLD_POLL_MS));
 }
 
+static void exynos8890_idle_update(struct exynos8890_gpu *gpu)
+{
+	struct device *dev = gpu->kbdev->dev;
+	bool release = gpu->idle_ready && gpu->gpu_off &&
+		       READ_ONCE(exynos8890_idle_clock);
+	int ret;
+
+	lockdep_assert_held(&gpu->idle_lock);
+	if (release == gpu->released)
+		return;
+	gpu->released = release;
+	if (release) {
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_put_autosuspend(dev);
+		return;
+	}
+	ret = pm_runtime_get_sync(dev);
+	if (ret < 0)
+		dev_err(dev, "exynos8890: runtime resume: %d\n", ret);
+}
+
+static void exynos8890_idle_set_ready(struct exynos8890_gpu *gpu, bool ready)
+{
+	mutex_lock(&gpu->idle_lock);
+	gpu->idle_ready = ready;
+	exynos8890_idle_update(gpu);
+	mutex_unlock(&gpu->idle_lock);
+}
+
+static void exynos8890_idle_set_off(struct exynos8890_gpu *gpu, bool off)
+{
+	mutex_lock(&gpu->idle_lock);
+	gpu->gpu_off = off;
+	exynos8890_idle_update(gpu);
+	mutex_unlock(&gpu->idle_lock);
+}
+
 /* The boot loader gets its own clock and voltage back */
 static int exynos8890_dvfs_reboot(struct notifier_block *nb,
 				  unsigned long code, void *unused)
@@ -278,6 +340,7 @@ static int exynos8890_dvfs_reboot(struct notifier_block *nb,
 	struct exynos8890_gpu *gpu = container_of(nb, struct exynos8890_gpu,
 						  reboot_nb);
 
+	exynos8890_idle_set_ready(gpu, false);
 	cancel_delayed_work_sync(&gpu->cold_work);
 	exynos8890_dvfs_hold(gpu, true, false);
 	return NOTIFY_OK;
@@ -377,6 +440,33 @@ module_param_cb(exynos8890_mem_unlock, &exynos8890_unlock_ops,
 MODULE_PARM_DESC(exynos8890_mem_unlock,
 		 "With exynos8890_volt_unlock, allow GPU levels that need a higher vdd_extra, too (run time only, default 0)");
 
+static int exynos8890_idle_clock_set(const char *val,
+				     const struct kernel_param *kp)
+{
+	int ret = param_set_bool(val, kp);
+
+	if (ret)
+		return ret;
+
+	mutex_lock(&exynos8890_scaled_gpu_lock);
+	if (exynos8890_scaled_gpu) {
+		mutex_lock(&exynos8890_scaled_gpu->idle_lock);
+		exynos8890_idle_update(exynos8890_scaled_gpu);
+		mutex_unlock(&exynos8890_scaled_gpu->idle_lock);
+	}
+	mutex_unlock(&exynos8890_scaled_gpu_lock);
+	return 0;
+}
+
+static const struct kernel_param_ops exynos8890_idle_clock_ops = {
+	.set = exynos8890_idle_clock_set,
+	.get = param_get_bool,
+};
+module_param_cb(exynos8890_idle_clock, &exynos8890_idle_clock_ops,
+		&exynos8890_idle_clock, 0644);
+MODULE_PARM_DESC(exynos8890_idle_clock,
+		 "Run the G3D block from the oscillator and stop its PLL while the GPU is off (default N)");
+
 /* Maps the clock controller that provides the clock @name of the GPU */
 static void __iomem *exynos8890_map_cmu(struct device *dev, const char *name)
 {
@@ -405,6 +495,7 @@ static int exynos8890_dvfs_get(struct exynos8890_gpu *gpu)
 	} clks[] = {
 		{ "mux", &g->mux },
 		{ "pll_user", &g->pll_user },
+		{ "osc", &g->osc },
 		{ "park", &g->park },
 		{ "park_div", &g->park_div },
 		{ "pll", &g->pll },
@@ -520,6 +611,7 @@ static void exynos8890_late_init(struct kbase_device *kbdev)
 	mutex_lock(&exynos8890_scaled_gpu_lock);
 	exynos8890_scaled_gpu = gpu;
 	mutex_unlock(&exynos8890_scaled_gpu_lock);
+	exynos8890_idle_set_ready(gpu, true);
 	return;
 
 err_opp:
@@ -542,6 +634,7 @@ static void exynos8890_late_term(struct kbase_device *kbdev)
 	exynos8890_scaled_gpu = NULL;
 	mutex_unlock(&exynos8890_scaled_gpu_lock);
 
+	exynos8890_idle_set_ready(gpu, false);
 	unregister_reboot_notifier(&gpu->reboot_nb);
 	cancel_delayed_work_sync(&gpu->cold_work);
 	exynos8890_dvfs_hold(gpu, true, false);
@@ -575,6 +668,7 @@ static int exynos8890_platform_init(struct kbase_device *kbdev)
 	if (!gpu)
 		return -ENOMEM;
 	gpu->kbdev = kbdev;
+	mutex_init(&gpu->idle_lock);
 
 	ret = exynos8890_get_rails(gpu);
 	if (ret)
@@ -651,21 +745,86 @@ static int exynos8890_power_on(struct kbase_device *kbdev)
 		dev_err_ratelimited(kbdev->dev,
 				    "exynos8890: G3D power domain is off at GPU power on (PMU G3D_STATUS %#x)\n",
 				    status);
+	exynos8890_idle_set_off(gpu, false);
 
 	return atomic_read(&gpu->state_lost);
 }
 
 static void exynos8890_power_off(struct kbase_device *kbdev)
 {
-	/* Clock and power domain stay on. */
+	/* The power domain stays on, the clock may go */
+	exynos8890_idle_set_off(kbdev->platform_context, true);
+}
+
+static int exynos8890_runtime_init(struct kbase_device *kbdev)
+{
+	struct device *dev = kbdev->dev;
+
+	pm_runtime_set_autosuspend_delay(dev, EXYNOS8890_IDLE_MS);
+	pm_runtime_use_autosuspend(dev);
+	/* The reference that exynos8890_idle_update() drops and takes back */
+	pm_runtime_get_noresume(dev);
+	pm_runtime_set_active(dev);
+	pm_runtime_enable(dev);
+	return 0;
+}
+
+static void exynos8890_runtime_term(struct kbase_device *kbdev)
+{
+	struct device *dev = kbdev->dev;
+
+	pm_runtime_dont_use_autosuspend(dev);
+	pm_runtime_disable(dev);
+	pm_runtime_set_suspended(dev);
+	pm_runtime_put_noidle(dev);
+}
+
+/* devfreq brings the GPU to the boot loader's level when it is suspended */
+static void exynos8890_runtime_off(struct kbase_device *kbdev)
+{
+	struct exynos8890_gpu *gpu = kbdev->platform_context;
+	int ret;
+
+	ret = devfreq_suspend_device(gpu->devfreq);
+	gpu->scaling_stopped = true;
+	if (ret)
+		return;
+	mutex_lock(&gpu->devfreq->lock);
+	if (!g3d8890_sleep(&gpu->g3d) && !exynos8890_idle_count++)
+		dev_info(kbdev->dev, "exynos8890: idle, first time on the oscillator\n");
+	mutex_unlock(&gpu->devfreq->lock);
+}
+
+static int exynos8890_runtime_on(struct kbase_device *kbdev)
+{
+	struct exynos8890_gpu *gpu = kbdev->platform_context;
+	struct kbasep_pm_metrics diff;
+
+	if (!gpu->scaling_stopped)
+		return 0;
+	mutex_lock(&gpu->devfreq->lock);
+	if (gpu->g3d.asleep && !g3d8890_wake(&gpu->g3d) &&
+	    exynos8890_idle_count == 1)
+		dev_info(kbdev->dev, "exynos8890: in use again at %lu Hz\n",
+			 clk_get_rate(kbdev->clock));
+	/* The time asleep is not load: start counting now */
+	kbase_pm_get_dvfs_metrics(kbdev, &gpu->metrics, &diff);
+	mutex_unlock(&gpu->devfreq->lock);
+	gpu->scaling_stopped = false;
+	devfreq_resume_device(gpu->devfreq);
+	return 0;
 }
 
 /*
  * No power_suspend/power_resume callbacks: without them the core driver
  * goes through power_off/power_on around a system sleep and resets the GPU
- * on resume. No runtime PM callbacks either: there is nothing to switch.
+ * on resume.
  */
 struct kbase_pm_callback_conf pm_callbacks = {
 	.power_on_callback = exynos8890_power_on,
 	.power_off_callback = exynos8890_power_off,
+	.power_runtime_init_callback = exynos8890_runtime_init,
+	.power_runtime_term_callback = exynos8890_runtime_term,
+	.power_runtime_on_callback = exynos8890_runtime_on,
+	.power_runtime_off_callback = exynos8890_runtime_off,
 };
