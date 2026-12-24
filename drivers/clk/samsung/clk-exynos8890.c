@@ -89,6 +89,99 @@ static bool is_qstate_reg(unsigned long off)
 	return off >= QSTATE_OFF_START && off <= QSTATE_OFF_END;
 }
 
+/*
+ * Automatic clock gating (HWACG) of the blocks that are never powered down:
+ * what the boot loader had in their Q-channel and Q-state registers before
+ * exynos8890_init_clocks() switched them off. One bit per block in the
+ * parameter clk_exynos8890.hwacg puts the values back at run time.
+ */
+struct exynos8890_hwacg_reg {
+	u32 off;
+	u32 val;
+};
+
+struct exynos8890_hwacg_blk {
+	void __iomem *base;
+	struct exynos8890_hwacg_reg *reg;
+	unsigned int nr;
+};
+
+static struct exynos8890_hwacg_blk exynos8890_hwacg_blk[20];
+static unsigned int exynos8890_hwacg_nr;
+static unsigned int exynos8890_hwacg_on;
+static DEFINE_MUTEX(exynos8890_hwacg_lock);
+
+static void __init exynos8890_hwacg_save(struct device_node *np,
+					 const struct samsung_cmu_info *cmu)
+{
+	struct exynos8890_hwacg_blk *blk;
+	unsigned int n = 0, on = 0;
+	size_t i;
+
+	for (i = 0; i < cmu->nr_clk_regs; i++)
+		n += is_qch_reg(cmu->clk_regs[i]) || is_qstate_reg(cmu->clk_regs[i]);
+	if (!n || exynos8890_hwacg_nr == ARRAY_SIZE(exynos8890_hwacg_blk))
+		return;
+
+	blk = &exynos8890_hwacg_blk[exynos8890_hwacg_nr];
+	blk->reg = kcalloc(n, sizeof(*blk->reg), GFP_KERNEL);
+	blk->base = of_iomap(np, 0);
+	if (!blk->reg || !blk->base)
+		return;
+
+	for (i = 0; i < cmu->nr_clk_regs; i++) {
+		struct exynos8890_hwacg_reg *r = &blk->reg[blk->nr];
+
+		if (!is_qch_reg(cmu->clk_regs[i]) &&
+		    !is_qstate_reg(cmu->clk_regs[i]))
+			continue;
+		r->off = cmu->clk_regs[i];
+		r->val = readl(blk->base + r->off);
+		on += r->val & QCH_EN_MASK;
+		blk->nr++;
+	}
+	pr_info("exynos8890-cmu: hwacg bit %u: %pOF: %u registers, %u were on\n",
+		exynos8890_hwacg_nr++, np, n, on);
+}
+
+static int exynos8890_hwacg_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int want, i, j;
+	int ret = kstrtouint(val, 0, &want);
+
+	if (ret)
+		return ret;
+	if (!exynos8890_hwacg_nr)	/* the command line is too early */
+		return -ENODEV;
+
+	guard(mutex)(&exynos8890_hwacg_lock);
+	want &= GENMASK(exynos8890_hwacg_nr - 1, 0);
+	for (i = 0; i < exynos8890_hwacg_nr; i++) {
+		struct exynos8890_hwacg_blk *blk = &exynos8890_hwacg_blk[i];
+		bool on = want & BIT(i);
+
+		if (on == !!(exynos8890_hwacg_on & BIT(i)))
+			continue;
+		for (j = 0; j < blk->nr; j++) {
+			struct exynos8890_hwacg_reg *r = &blk->reg[j];
+
+			writel(on ? r->val : is_qch_reg(r->off) ? QCH_DIS : 0,
+			       blk->base + r->off);
+		}
+		exynos8890_hwacg_on ^= BIT(i);
+		pr_info("exynos8890-cmu: hwacg bit %u %s\n", i,
+			on ? "on, as the boot loader had it" : "off");
+	}
+	return 0;
+}
+
+static const struct kernel_param_ops exynos8890_hwacg_ops = {
+	.set = exynos8890_hwacg_set,
+	.get = param_get_hexint,
+};
+module_param_cb(hwacg, &exynos8890_hwacg_ops, &exynos8890_hwacg_on, 0644);
+MODULE_PARM_DESC(hwacg, "Blocks with automatic clock gating as the boot loader set it, one bit each (see the log), run time only");
+
 static void __init exynos8890_init_clocks(struct device_node *np,
 					  const struct samsung_cmu_info *cmu)
 {
@@ -3044,6 +3137,7 @@ static const struct samsung_cmu_info peris_cmu_info __initconst = {
 
 static void __init exynos8890_cmu_peris_init(struct device_node *np)
 {
+	exynos8890_hwacg_save(np, &peris_cmu_info);
 	exynos8890_init_clocks(np, &peris_cmu_info);
 	samsung_cmu_register_one(np, &peris_cmu_info);
 }
@@ -11196,6 +11290,7 @@ static int __init exynos8890_cmu_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 
 	info = of_device_get_match_data(dev);
+	exynos8890_hwacg_save(dev->of_node, info);
 	exynos8890_init_clocks(dev->of_node, info);
 	ctx = samsung_cmu_register_one(dev->of_node, info);
 	if (ctx)
