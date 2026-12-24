@@ -478,8 +478,9 @@
  *    the driver probes. The driver checks the domain in the PMU instead
  *    (read only).
  *
- * "pll_user" and "osc" are only used by the driver's optional switch to the
- * 26 MHz oscillator (exynos8890_osc_clock), which is off by default.
+ * "osc" is the 26 MHz oscillator: the clock of the idle GPU with
+ * exynos8890_idle_clock, or of the GPU at all times with exynos8890_osc_clock.
+ * Both are off by default.
  */
 /*
  * TFLASH_EN, "vmmc-gpio" of the SD host in the stock device tree.  Samsung's
