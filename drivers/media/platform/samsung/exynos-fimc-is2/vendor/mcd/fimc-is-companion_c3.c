@@ -294,6 +294,29 @@ static int fimc_is_comp_spi_single_write(struct spi_device *spi, u16 addr, u16 d
 	return ret;
 }
 
+/*
+ * HERO2: bytes in wire order, see fimc_is_comp_spi_single_read(). The
+ * controller driver fills and empties the FIFO one word at a time. With words
+ * of one byte that takes longer than the transfer itself, so send whole
+ * 32-bit words where the length allows it. The controller sends the high byte
+ * of a word first: swap them. Changes @buf.
+ */
+static bool fimc_is_comp_spi_bytes;	/* the last firmware had a wrong CRC */
+
+static int fimc_is_comp_spi_send(struct spi_device *spi, u8 *buf, size_t len)
+{
+	struct spi_transfer t = { .tx_buf = buf, .len = len, .bits_per_word = 8 };
+
+	if (!(len % 4) && !READ_ONCE(fimc_is_comp_spi_bytes)) {
+		swab32_array((u32 *)buf, len / 4);
+		t.bits_per_word = 32;
+	}
+
+	comp_stat.spi_msgs++;
+	comp_stat.spi_bytes += len;
+	return spi_sync_transfer(spi, &t, 1);
+}
+
 /* Burst mode: <command><address><data data data ...>
  * Burst width: Maximun value is 512.
  */
@@ -302,7 +325,7 @@ static int fimc_is_comp_spi_burst_write(struct spi_device *spi,
 {
 	int ret = 0;
 	ulong i = 0, j = 0;
-	u8 tx_buf[512];
+	u8 tx_buf[512] __aligned(4);
 	size_t burst_size;
 
 	if (!fimc_is_comp_spi_target(spi))
@@ -327,12 +350,7 @@ static int fimc_is_comp_spi_burst_write(struct spi_device *spi,
 			}
 		}
 
-		/* HERO2: bytes in wire order, see fimc_is_comp_spi_single_read() */
-		spi->bits_per_word = 8;
-
-		comp_stat.spi_msgs++;
-		comp_stat.spi_bytes += j + 3;
-		ret = spi_write(spi, &tx_buf[0], j + 3);
+		ret = fimc_is_comp_spi_send(spi, tx_buf, j + 3);
 		if (ret) {
 			err("spi write error - can't write data");
 			goto p_err;
@@ -353,12 +371,7 @@ static int fimc_is_comp_spi_burst_write(struct spi_device *spi,
 		}
 	}
 
-	/* HERO2: bytes in wire order, see fimc_is_comp_spi_single_read() */
-	spi->bits_per_word = 8;
-
-	comp_stat.spi_msgs++;
-	comp_stat.spi_bytes += j + 3;
-	ret = spi_write(spi, &tx_buf[0], j + 3);
+	ret = fimc_is_comp_spi_send(spi, tx_buf, j + 3);
 	if (ret)
 		err("spi write error - can't write data");
 
@@ -1909,6 +1922,8 @@ retry:
 			ret_data->firmware_size - FIMC_IS_COMPANION_CRC_SIZE,
 			ret_data->firmware_crc32);
 	comp_stat.fw_crc = ret;
+	if (ret)
+		WRITE_ONCE(fimc_is_comp_spi_bytes, true);	/* for the retry */
 
 	if (fimc_is_sec_check_from_ver(core, core->current_position)) {
 		ret |= fimc_is_comp_check_cal_crc(core);
