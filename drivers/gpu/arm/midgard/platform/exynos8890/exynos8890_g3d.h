@@ -61,6 +61,7 @@ struct g3d8890 {
 	struct device *dev;
 	struct clk *mux;	/* what the GPU runs from: pll_user or park */
 	struct clk *pll_user;
+	struct clk *osc;
 	struct clk *park;
 	struct clk *park_div;
 	struct clk *pll;
@@ -82,6 +83,7 @@ struct g3d8890 {
 	bool permit[G3D8890_NR_PERMITS];
 	bool uv_failed;		/* a voltage write failed: no more of them */
 	bool clk_failed;	/* a clock step failed: hands off */
+	bool asleep;		/* on the oscillator, G3D_PLL off */
 };
 
 static inline bool g3d8890_usable(const struct g3d8890_level *l)
@@ -99,5 +101,7 @@ int g3d8890_setup(struct g3d8890 *g, const struct exynos8890_domain_table *g3d,
 		  const struct exynos8890_domain_table *mem, u32 ema);
 const struct g3d8890_level *g3d8890_set_rate(struct g3d8890 *g,
 					     unsigned long hz);
+int g3d8890_sleep(struct g3d8890 *g);
+int g3d8890_wake(struct g3d8890 *g);
 
 #endif
