@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Output current of every buck and LDO of the Samsung S2MPS16, from the ADC of
+ * the chip. After the "adc_val" files in the RTC driver of Samsung's kernel
+ * for the Exynos 8890 (drivers/rtc/rtc-sec.c).
+ *
+ * The ADC has eight slots, each with the number of a regulator. A read here
+ * puts the same regulator into all of them, waits for a full round and returns
+ * the mean, then switches the ADC off again. That takes half a second.
+ *
+ * Only the three registers of the ADC are written, and each byte is a transfer
+ * of its own: Samsung's code writes the eight slots in one transfer, but what
+ * follows ADC_DATA in the register map selects the source of the memory
+ * voltage.
+ */
+
+#include <linux/bitfield.h>
+#include <linux/delay.h>
+#include <linux/hwmon.h>
+#include <linux/mfd/samsung/core.h>
+#include <linux/mfd/samsung/s2mps16.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/platform_device.h>
+#include <linux/regmap.h>
+
+#define S2MPS16_ADC_SLOTS	8
+
+/* ADC_CTRL2 */
+#define S2MPS16_ADC_ON		0x80
+#define S2MPS16_ADC_PROGRAM	0x50	/* write the slots, one after the other */
+#define S2MPS16_ADC_READ	0xcf	/* on, read the slots from the first one */
+
+/*
+ * One round of the eight slots. The S2MPS15 needs 33 ms for a slot as Samsung
+ * set it up; the S2MPS16 is not documented.
+ */
+#define S2MPS16_ADC_ROUND_MS	500
+
+/* Numbers of the regulators for the ADC, and microamperes per step */
+#define S2MPS16_ADC_BUCK(n)	(n)
+#define S2MPS16_ADC_LDO(n)	(0x40 + (n))
+#define BUCK1			15625	/* one phase */
+#define BUCK2			31250
+#define BUCK3			46875
+#define LDO(ma)			DIV_ROUND_CLOSEST((ma) * 1000 * 2, 256)
+
+static const u16 s2mps16_buck_ua[] = {
+	BUCK1, BUCK3, BUCK1, BUCK1, BUCK1, BUCK2, BUCK1, BUCK1, BUCK1, BUCK1,
+	BUCK1, BUCK1,
+};
+
+static const u16 s2mps16_ldo_ma[] = {
+	600, 300, 450, 450, 150, 150, 300, 150, 150, 150, 300, 150, 450, 150,
+	150, 150, 150, 150, 150, 300, 150, 300, 150, 150, 150, 150, 600, 300,
+	450, 450, 300, 150, 300, 300, 300, 300, 150, 450,
+};
+
+#define S2MPS16_NR_BUCKS	ARRAY_SIZE(s2mps16_buck_ua)
+#define S2MPS16_NR_RAILS	(S2MPS16_NR_BUCKS + ARRAY_SIZE(s2mps16_ldo_ma))
+
+struct s2mps16_meter {
+	struct regmap *map;
+	struct mutex lock;	/* one measurement at a time */
+	char label[S2MPS16_NR_RAILS][8];
+};
+
+static int s2mps16_meter_measure(struct s2mps16_meter *m, u8 rail,
+				 unsigned int *sum)
+{
+	unsigned int i, val;
+	int ret;
+
+	ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, 0);
+	if (!ret)
+		ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2,
+				   S2MPS16_ADC_PROGRAM);
+	for (i = 0; !ret && i < S2MPS16_ADC_SLOTS; i++)
+		ret = regmap_write(m->map, S2MPS16_REG_ADC_DATA, rail);
+	if (!ret)
+		ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2,
+				   S2MPS16_ADC_ON);
+	if (ret)
+		return ret;
+
+	msleep(S2MPS16_ADC_ROUND_MS);
+
+	ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, S2MPS16_ADC_READ);
+	*sum = 0;
+	for (i = 0; !ret && i < S2MPS16_ADC_SLOTS; i++) {
+		ret = regmap_read(m->map, S2MPS16_REG_ADC_DATA, &val);
+		if (!ret)
+			*sum += val;
+	}
+
+	return ret;
+}
+
+static int s2mps16_meter_read(struct device *dev, enum hwmon_sensor_types type,
+			      u32 attr, int channel, long *val)
+{
+	struct s2mps16_meter *m = dev_get_drvdata(dev);
+	unsigned int ua, sum;
+	int ret, off;
+	u8 rail;
+
+	if (channel < S2MPS16_NR_BUCKS) {
+		rail = S2MPS16_ADC_BUCK(channel + 1);
+		ua = s2mps16_buck_ua[channel];
+	} else {
+		channel -= S2MPS16_NR_BUCKS;
+		rail = S2MPS16_ADC_LDO(channel + 1);
+		ua = LDO(s2mps16_ldo_ma[channel]);
+	}
+
+	mutex_lock(&m->lock);
+	ret = s2mps16_meter_measure(m, rail, &sum);
+	off = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, 0);
+	mutex_unlock(&m->lock);
+	if (ret || off)
+		return ret ?: off;
+
+	*val = DIV_ROUND_CLOSEST(sum * ua, S2MPS16_ADC_SLOTS * 1000);
+	return 0;
+}
+
+static int s2mps16_meter_read_string(struct device *dev,
+				     enum hwmon_sensor_types type, u32 attr,
+				     int channel, const char **str)
+{
+	struct s2mps16_meter *m = dev_get_drvdata(dev);
+
+	*str = m->label[channel];
+	return 0;
+}
+
+static const struct hwmon_ops s2mps16_meter_ops = {
+	.visible = 0444,
+	.read = s2mps16_meter_read,
+	.read_string = s2mps16_meter_read_string,
+};
+
+static const u32 s2mps16_meter_config[S2MPS16_NR_RAILS + 1] = {
+	[0 ... S2MPS16_NR_RAILS - 1] = HWMON_C_INPUT | HWMON_C_LABEL,
+};
+
+static const struct hwmon_channel_info s2mps16_meter_curr = {
+	.type = hwmon_curr,
+	.config = s2mps16_meter_config,
+};
+
+static const struct hwmon_channel_info * const s2mps16_meter_info[] = {
+	&s2mps16_meter_curr,
+	NULL
+};
+
+static const struct hwmon_chip_info s2mps16_meter_chip = {
+	.ops = &s2mps16_meter_ops,
+	.info = s2mps16_meter_info,
+};
+
+static int s2mps16_meter_probe(struct platform_device *pdev)
+{
+	struct sec_pmic_dev *pmic = dev_get_drvdata(pdev->dev.parent);
+	struct device *dev = &pdev->dev;
+	struct s2mps16_meter *m;
+	struct device *hwmon;
+	unsigned int i, ctrl1, ctrl2;
+	int ret;
+
+	m = devm_kzalloc(dev, sizeof(*m), GFP_KERNEL);
+	if (!m)
+		return -ENOMEM;
+	m->map = pmic->regmap_pmic;
+	ret = devm_mutex_init(dev, &m->lock);
+	if (ret)
+		return ret;
+	for (i = 0; i < S2MPS16_NR_RAILS; i++)
+		if (i < S2MPS16_NR_BUCKS)
+			snprintf(m->label[i], sizeof(m->label[i]), "BUCK%u",
+				 i + 1);
+		else
+			snprintf(m->label[i], sizeof(m->label[i]), "LDO%u",
+				 i + 1 - (unsigned int)S2MPS16_NR_BUCKS);
+
+	/* Nothing is written before the first read of a current */
+	ret = regmap_read(m->map, S2MPS16_REG_ADC_CTRL1, &ctrl1);
+	if (!ret)
+		ret = regmap_read(m->map, S2MPS16_REG_ADC_CTRL2, &ctrl2);
+	if (ret)
+		return ret;
+	dev_info(dev, "ADC_CTRL1 %#04x ADC_CTRL2 %#04x\n", ctrl1, ctrl2);
+
+	hwmon = devm_hwmon_device_register_with_info(dev, "s2mps16", m,
+						     &s2mps16_meter_chip, NULL);
+	return PTR_ERR_OR_ZERO(hwmon);
+}
+
+static const struct platform_device_id s2mps16_meter_id[] = {
+	{ "s2mps16-meter" },
+	{ }
+};
+MODULE_DEVICE_TABLE(platform, s2mps16_meter_id);
+
+static struct platform_driver s2mps16_meter_driver = {
+	.driver = {
+		.name = "s2mps16-meter",
+	},
+	.probe = s2mps16_meter_probe,
+	.id_table = s2mps16_meter_id,
+};
+module_platform_driver(s2mps16_meter_driver);
+
+MODULE_DESCRIPTION("Samsung S2MPS16 output current monitor");
+MODULE_LICENSE("GPL");

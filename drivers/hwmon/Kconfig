@@ -2125,6 +2125,16 @@ config SENSORS_SCH56XX_COMMON
 	tristate
 	select REGMAP
 
+config SENSORS_S2MPS16
+	tristate "Samsung S2MPS16 output currents"
+	depends on MFD_SEC_CORE
+	help
+	  Shows the output current of the bucks and LDOs of the Samsung S2MPS16
+	  power management chip, which the Exynos 8890 phones use.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called s2mps16-hwmon.
+
 config SENSORS_SCH5627
 	tristate "SMSC SCH5627"
 	depends on HAS_IOPORT
