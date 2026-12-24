@@ -1279,7 +1279,7 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 		return ret;
 
 	if (chip->read_only) {
-		u32 config = 0;
+		u32 config = 0, cgain, coff;
 
 		/* no interrupt: its handler writes Status and SALRT_Th */
 		irq = 0;
@@ -1289,6 +1289,10 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 		dev_info(dev, "read-only, Status %#06x Config %#06x%s\n", val,
 			 config, val & STATUS_POR_BIT ?
 			 ": the gauge lost its configuration (POR), not reprogrammed" : "");
+		/* Gain and offset of the current; 0x4000 and 0 after a POR */
+		if (!regmap_read(chip->regmap, MAX17042_CGAIN, &cgain) &&
+		    !regmap_read(chip->regmap, MAX17042_COFF, &coff))
+			dev_info(dev, "CGAIN %#06x COFF %#06x\n", cgain, coff);
 		chip->init_complete = 1;
 
 		/*
