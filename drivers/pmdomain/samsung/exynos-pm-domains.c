@@ -68,6 +68,8 @@ struct exynos8890_pd_data {
 	u32 lpi_mask_reg;
 	u32 lpi_mask;
 	bool a7is_option;
+	/* Whether the domain may go off now: 0, or an error that keeps it on */
+	int (*off_ready)(void);
 };
 
 /* A7IS_OPTION in the PMU, and the bits pwrcal clears before CAM1 goes off */
@@ -81,7 +83,10 @@ struct exynos8890_pd_data {
 
 static const struct exynos8890_pd_data exynos8890_pd_data[] = {
 	{ 0x4020, "CAM0",  0x2, EXYNOS8890_CAM_PD(CAM0, "cam0_keep", 0x144e0000, 0x1f) },
-	{ 0x4040, "MSCL",  0x2 },
+	/* Goes off only with clk_exynos8890.mscl_off set, off by default */
+	{ 0x4040, "MSCL",  0x2, .switchable = true,
+	  .keep_param = "clk_exynos8890.mscl_off",
+	  .off_ready = exynos8890_cmu_mscl_off_ready },
 	{ 0x4060, "G3D",   0x1, 0xfff, 0x363 },
 	{ 0x4080, "DISP0", 0x2 },
 	{ 0x40a0, "CAM1",  0x2, EXYNOS8890_CAM_PD(CAM1, "cam1_keep", 0x145e0000, 0xf),
@@ -90,7 +95,8 @@ static const struct exynos8890_pd_data exynos8890_pd_data[] = {
 	{ 0x40e0, "FSYS0", 0x2 },
 	{ 0x4140, "ISP0",  0x2, EXYNOS8890_CAM_PD(ISP0, "isp0_keep", 0x146e0000, 0x3) },
 	{ 0x4160, "ISP1",  0x2, EXYNOS8890_CAM_PD(ISP1, "isp1_keep", 0x147e0000, 0x1) },
-	{ 0x4180, "MFC",   0x2, .switchable = true },
+	{ 0x4180, "MFC",   0x2, .switchable = true,
+	  .keep_param = "mfc_keep_on" },
 	{ 0x41a0, "DISP1", 0x2 },
 	{ 0x41c0, "FSYS1", 0x2 },
 };
@@ -449,6 +455,7 @@ static int exynos_pd_power(struct generic_pm_domain *domain, bool power_on)
 	void __iomem *base;
 	u32 timeout, pwr;
 	char *op;
+	int ret;
 
 	pd = container_of(domain, struct exynos_pm_domain, pd);
 	base = pd->base;
@@ -463,6 +470,10 @@ static int exynos_pd_power(struct generic_pm_domain *domain, bool power_on)
 		if (data->cam) {
 			if (exynos8890_cam_keep[data->cam_blk])
 				return -EBUSY;
+		} else if (!power_on && data->off_ready) {
+			ret = data->off_ready();
+			if (ret)
+				return ret;
 		} else if (!power_on && exynos8890_mfc_keep_on) {
 			return -EBUSY;
 		}
@@ -585,7 +596,7 @@ static int exynos8890_pd_setup(struct device *dev, struct exynos_pm_domain *pd,
 {
 	const struct exynos8890_pd_data *data;
 	struct resource res;
-	char how[48] = "";
+	char how[64] = "";
 	unsigned int i;
 	u32 status;
 	int ret;
@@ -620,8 +631,9 @@ static int exynos8890_pd_setup(struct device *dev, struct exynos_pm_domain *pd,
 		snprintf(how, sizeof(how), ", parameter %s %u",
 			 data->keep_param, exynos8890_cam_keep[data->cam_blk]);
 	} else if (on) {
-		snprintf(how, sizeof(how), "%s", data->switchable ?
-			 ", switchable (parameter mfc_keep_on)" : ", kept on");
+		snprintf(how, sizeof(how), data->switchable ?
+			 ", switchable (parameter %s)" : ", kept on",
+			 data->keep_param);
 	}
 
 	dev_info(dev, "%s: %s at boot%s (CONFIGURATION %#x STATUS %#x OPTION %#x)\n",

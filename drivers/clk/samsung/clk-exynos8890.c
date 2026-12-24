@@ -11255,6 +11255,39 @@ static const struct samsung_gate_clock mscl_gate_clks[] __initconst = {
 	     CLK_IGNORE_UNUSED, 0),
 };
 
+/*
+ * What the MSCL block has on Samsung's kernel when its power domain goes off,
+ * as for MFC above (mscl_prev(), mscl_post()). Written only when the domain
+ * may go off, see exynos8890_mscl_off.
+ */
+static const struct samsung_clk_reg_dump mscl_off_regs[] = {
+	{ CG_CTRL_MAN_ACLK_MSCL0_528, 0 },
+	{ CG_CTRL_MAN_ACLK_MSCL0_528_SECURE_SFW_MSCL_0, 0 },
+	{ CG_CTRL_MAN_ACLK_MSCL1_528, 0 },
+	{ CG_CTRL_MAN_ACLK_MSCL1_528_SECURE_SFW_MSCL_1, 0 },
+	{ CG_CTRL_MAN_PCLK_MSCL, 0 },
+	{ CG_CTRL_MAN_PCLK_MSCL_SECURE_SFW_MSCL_0, 0 },
+	{ CG_CTRL_MAN_PCLK_MSCL_SECURE_SFW_MSCL_1, 0 },
+	{ QCH_CTRL_LH_ASYNC_MI_MSCLSFR, QCH_EN },
+	{ QCH_CTRL_CMU_MSCL, QCH_EN },
+	{ QCH_CTRL_PMU_MSCL, QCH_EN },
+	{ QCH_CTRL_SYSREG_MSCL, QCH_EN },
+	{ QCH_CTRL_MSCL_0, QCH_EN },
+	{ QCH_CTRL_MSCL_1, QCH_EN },
+	{ QCH_CTRL_JPEG, QCH_EN },
+	{ QCH_CTRL_G2D, QCH_EN },
+	{ QCH_CTRL_SMMU_MSCL_0, QCH_EN },
+	{ QCH_CTRL_SMMU_MSCL_1, QCH_EN },
+	{ QCH_CTRL_SMMU_JPEG, QCH_EN },
+	{ QCH_CTRL_SMMU_G2D, QCH_EN },
+	{ QCH_CTRL_PPMU_MSCL_0, QCH_EN },
+	{ QCH_CTRL_PPMU_MSCL_1, QCH_EN },
+	{ QCH_CTRL_SFW_MSCL_0, QCH_EN },
+	{ QCH_CTRL_SFW_MSCL_1, QCH_EN },
+	{ QCH_CTRL_LH_ASYNC_SI_MSCL_0, QCH_EN },
+	{ QCH_CTRL_LH_ASYNC_SI_MSCL_1, QCH_EN },
+};
+
 static const struct samsung_cmu_info mscl_cmu_info __initconst = {
 	.mux_clks		= mscl_mux_clks,
 	.nr_mux_clks		= ARRAY_SIZE(mscl_mux_clks),
@@ -11391,6 +11424,7 @@ static struct platform_driver exynos8890_cmu_driver __refdata = {
  */
 enum {
 	EXYNOS8890_BLK_MFC = EXYNOS8890_NR_CAM_BLK,
+	EXYNOS8890_BLK_MSCL,
 	EXYNOS8890_NR_BLK,
 };
 
@@ -11425,10 +11459,24 @@ struct exynos8890_blk {
 	bool all_inputs;
 	struct clk_bulk_data *inputs;
 	int nr_inputs;
+	/*
+	 * MSCL: the values for a power-off, written only if the domain may go
+	 * off, and the clock that keeps the registers reachable for that. Until
+	 * then the controller suspends as if it were not in this table.
+	 */
+	const struct samsung_clk_reg_dump *off_regs;
+	unsigned int nr_off_regs;
+	struct clk *bus;
+	bool off_ready;
 };
 
 static const u16 exynos8890_mfc_user_mux[] = {
 	CLK_CON_MUX_ACLK_MFC_600_USER,
+};
+
+static const u16 exynos8890_mscl_user_mux[] = {
+	CLK_CON_MUX_ACLK_MSCL0_528_USER,
+	CLK_CON_MUX_ACLK_MSCL1_528_USER,
 };
 
 static const u16 exynos8890_cam0_user_mux[] = {
@@ -11504,6 +11552,13 @@ static struct exynos8890_blk exynos8890_blk[EXYNOS8890_NR_BLK] = {
 	[EXYNOS8890_BLK_MFC] =
 		EXYNOS8890_BLK("MFC", "mfc_hold", exynos8890_mfc_user_mux,
 			       false),
+	[EXYNOS8890_BLK_MSCL] = {
+		.name = "MSCL",
+		.user_mux = exynos8890_mscl_user_mux,
+		.nr_user_mux = ARRAY_SIZE(exynos8890_mscl_user_mux),
+		.off_regs = mscl_off_regs,
+		.nr_off_regs = ARRAY_SIZE(mscl_off_regs),
+	},
 };
 
 /* The block a controller belongs to and its place there, by compatible */
@@ -11521,6 +11576,7 @@ static const struct {
 	{ "samsung,exynos8890-cmu-isp1", EXYNOS8890_BLK_ISP1, 0 },
 	{ "samsung,exynos8890-cmu-isp1-local", EXYNOS8890_BLK_ISP1, 1 },
 	{ "samsung,exynos8890-cmu-mfc", EXYNOS8890_BLK_MFC, 0 },
+	{ "samsung,exynos8890-cmu-mscl", EXYNOS8890_BLK_MSCL, 0 },
 };
 
 /* The block of a registered controller; *idx: its place in the block */
@@ -11603,6 +11659,61 @@ EXYNOS8890_BLK_HOLD(isp1_hold, EXYNOS8890_BLK_ISP1,
 		    "Keep CMU_ISP1 and CMU_ISP1_LOCAL resumed (default)");
 
 /*
+ * The MSCL power domain goes off with the block when this is set. Not the
+ * default until it has been seen on the phone. A write takes effect at once:
+ * the controller is resumed and suspends again with the new setting.
+ */
+static bool exynos8890_mscl_off;
+
+static int exynos8890_mscl_off_set(const char *val,
+				   const struct kernel_param *kp)
+{
+	struct device *dev;
+	bool off;
+	int ret;
+
+	ret = kstrtobool(val, &off);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&exynos8890_blk_lock);
+	WRITE_ONCE(exynos8890_mscl_off, off);
+	/* On the command line there is no controller yet */
+	dev = exynos8890_blk[EXYNOS8890_BLK_MSCL].dev[0];
+	if (!dev)
+		return 0;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret)
+		return ret;
+	pm_runtime_put_sync(dev);
+
+	return 0;
+}
+
+static const struct kernel_param_ops exynos8890_mscl_off_ops = {
+	.set = exynos8890_mscl_off_set,
+	.get = param_get_bool,
+};
+module_param_cb(mscl_off, &exynos8890_mscl_off_ops, &exynos8890_mscl_off, 0644);
+MODULE_PARM_DESC(mscl_off, "Let the MSCL power domain go off when the block is idle (default N)");
+
+/**
+ * exynos8890_cmu_mscl_off_ready() - may the MSCL power domain go off now
+ *
+ * Called by the power domain driver before it switches the domain off.
+ *
+ * Return: 0 if the controller of the block is suspended with the values the
+ * power-off needs, -EBUSY otherwise.
+ */
+int exynos8890_cmu_mscl_off_ready(void)
+{
+	const struct exynos8890_blk *blk = &exynos8890_blk[EXYNOS8890_BLK_MSCL];
+
+	return blk->suspended[0] && blk->off_ready ? 0 : -EBUSY;
+}
+
+/*
  * The user muxes of a block, as pwrcal switches one (pwrcal_mux_set_src(),
  * user_mux_type, as for the PCIe PHY muxes above): bit 12 selects OSCCLK (0)
  * or the clock from CMU_TOP or from a PHY (1), bit 27 is set while OSCCLK is
@@ -11671,11 +11782,24 @@ static int exynos8890_cmu_pd_suspend(struct device *dev)
 	unsigned int idx;
 	int ret;
 
+	blk = exynos8890_dev_blk(dev, &idx);
+	if (blk && blk->off_regs) {
+		blk->off_ready = READ_ONCE(exynos8890_mscl_off) && blk->bus &&
+				 blk->base[0] && !clk_prepare_enable(blk->bus);
+		if (!blk->off_ready)
+			return exynos_arm64_cmu_suspend(dev);
+	}
+
 	dev_info(dev, "suspend: bus clock source to OSCCLK next\n");
 	exynos8890_blk_user_muxes(dev, false);
 	dev_info(dev, "suspend: registers saved next, suspend values, bus clock off\n");
 	ret = exynos_arm64_cmu_suspend(dev);
-	blk = exynos8890_dev_blk(dev, &idx);
+	if (blk && blk->off_regs) {
+		/* After the save, so that a resume brings back what was there */
+		samsung_clk_restore(blk->base[0], blk->off_regs,
+				    blk->nr_off_regs);
+		clk_disable_unprepare(blk->bus);
+	}
 	if (blk && !ret) {
 		if (!idx && blk->nr_inputs > 0)
 			clk_bulk_disable_unprepare(blk->nr_inputs, blk->inputs);
@@ -11693,6 +11817,8 @@ static int exynos8890_cmu_pd_resume(struct device *dev)
 	int ret;
 
 	blk = exynos8890_dev_blk(dev, &idx);
+	if (blk && blk->off_regs && !blk->off_ready)
+		return exynos_arm64_cmu_resume(dev);
 	if (blk) {
 		blk->suspended[idx] = false;
 		if (!idx && blk->nr_inputs > 0) {
@@ -11952,6 +12078,11 @@ static int __init exynos8890_cmu_pd_probe(struct platform_device *pdev)
 		blk->base[idx] = of_iomap(dev->of_node, 0);
 		if (!blk->base[idx])
 			dev_warn(dev, "registers not mapped: user muxes stay as they are in suspend, no domain switch\n");
+		if (blk->off_regs) {
+			blk->bus = devm_clk_get(dev, info->clk_name);
+			if (IS_ERR(blk->bus))
+				blk->bus = NULL;
+		}
 		if (blk->hold) {
 			pm_runtime_get_noresume(dev);
 			dev_info(dev, "held resumed (parameter %s)\n",
