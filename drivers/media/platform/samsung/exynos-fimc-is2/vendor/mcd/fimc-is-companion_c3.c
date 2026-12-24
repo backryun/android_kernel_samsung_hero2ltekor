@@ -300,21 +300,35 @@ static int fimc_is_comp_spi_single_write(struct spi_device *spi, u16 addr, u16 d
  * of one byte that takes longer than the transfer itself, so send whole
  * 32-bit words where the length allows it. The controller sends the high byte
  * of a word first: swap them. Changes @buf.
+ *
+ * The controller driver cuts a transfer of 256 bytes, the size of the FIFO,
+ * or more into pieces of 255. That is no whole number of words, such a piece
+ * never ends, and only the result of the last piece is reported. So stay
+ * below 255.
  */
-static bool fimc_is_comp_spi_bytes;	/* the last firmware had a wrong CRC */
+#define FIMC_IS_COMP_SPI_MSG_MAX	252
+
+static bool fimc_is_comp_spi_bytes;	/* words failed: bytes from now on */
 
 static int fimc_is_comp_spi_send(struct spi_device *spi, u8 *buf, size_t len)
 {
 	struct spi_transfer t = { .tx_buf = buf, .len = len, .bits_per_word = 8 };
+	int ret;
 
-	if (!(len % 4) && !READ_ONCE(fimc_is_comp_spi_bytes)) {
+	if (!(len % 4) && len <= FIMC_IS_COMP_SPI_MSG_MAX &&
+	    !READ_ONCE(fimc_is_comp_spi_bytes)) {
 		swab32_array((u32 *)buf, len / 4);
 		t.bits_per_word = 32;
 	}
 
 	comp_stat.spi_msgs++;
 	comp_stat.spi_bytes += len;
-	return spi_sync_transfer(spi, &t, 1);
+	ret = spi_sync_transfer(spi, &t, 1);
+	if (ret && t.bits_per_word == 32) {
+		err("%zu bytes in 32-bit words failed (%d), bytes from now on", len, ret);
+		WRITE_ONCE(fimc_is_comp_spi_bytes, true);
+	}
+	return ret;
 }
 
 /* Burst mode: <command><address><data data data ...>
@@ -330,6 +344,8 @@ static int fimc_is_comp_spi_burst_write(struct spi_device *spi,
 
 	if (!fimc_is_comp_spi_target(spi))
 		return -EPERM;
+
+	burst_width = min_t(size_t, burst_width, FIMC_IS_COMP_SPI_MSG_MAX);
 
 	/* check multiples of 2 */
 	burst_width = ((burst_width + 2 - 1) / 2 * 2) - 3;
@@ -1863,6 +1879,7 @@ int fimc_is_comp_loadfirm(void *core_data)
 {
 	int ret = 0;
 	int retry_count = 3;
+	bool bytes;
 	struct fimc_is_core *core = core_data;
 	struct exynos_platform_fimc_is *core_pdata = NULL;
 	struct fimc_is_from_info *sysfs_finfo;
@@ -1902,9 +1919,13 @@ retry:
 		err("Upload firmware into RAM write(0x642A) fail");
 	}
 
+	bytes = READ_ONCE(fimc_is_comp_spi_bytes);
 	ret = fimc_is_comp_load_binary(core, sysfs_finfo->load_c1_fw_name, COMPANION_FW);
 	if (ret) {
 		err("fimc_is_comp_load_firmware fail");
+		/* Once more from the start if it has just gone over to bytes */
+		if (!bytes && READ_ONCE(fimc_is_comp_spi_bytes))
+			goto retry;
 		goto p_err;
 	}
 
