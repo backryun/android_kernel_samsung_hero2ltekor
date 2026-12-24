@@ -702,9 +702,8 @@ static int max77854_charger_probe(struct i2c_client *client)
 	/* The boot loader leaves it on. Off means that a crash cut battery_only short */
 	if (!(cnfg_00 & MAX77854_CNFG_00_BUCK)) {
 		dev_warn(dev, "converter was off at probe, switching it on\n");
-		ret = max77854_battery_only(chg, false);
-		if (ret)
-			return ret;
+		if (max77854_battery_only(chg, false))
+			dev_err(dev, "cannot switch the converter on\n");
 	}
 	INIT_DELAYED_WORK(&chg->battery_only, max77854_battery_only_end);
 	scoped_guard(mutex, &max77854_battery_only_lock)
@@ -730,6 +729,19 @@ static void max77854_charger_shutdown(struct i2c_client *client)
 	max77854_charger_restore(i2c_get_clientdata(client));
 }
 
+/* The timer of battery_only stands still in a sleep: end it before */
+static int max77854_charger_suspend(struct device *dev)
+{
+	struct max77854_charger *chg = dev_get_drvdata(dev);
+
+	if (cancel_delayed_work_sync(&chg->battery_only))
+		return max77854_battery_only(chg, false);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(max77854_charger_pm_ops,
+				max77854_charger_suspend, NULL);
+
 static const struct of_device_id max77854_charger_of_match[] = {
 	{ .compatible = "maxim,max77854-charger" },
 	{ }
@@ -740,6 +752,7 @@ static struct i2c_driver max77854_charger_driver = {
 	.driver = {
 		.name = "max77854-charger",
 		.of_match_table = max77854_charger_of_match,
+		.pm = pm_sleep_ptr(&max77854_charger_pm_ops),
 	},
 	.probe = max77854_charger_probe,
 	.shutdown = max77854_charger_shutdown,
