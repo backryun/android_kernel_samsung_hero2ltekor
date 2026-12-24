@@ -820,6 +820,20 @@ struct s5p_mfc_dec {
 	int is_10bit;
 
 	unsigned int err_reuse_flag;
+
+	/* HERO2: the last runs, printed at the first frame error */
+	struct s5p_mfc_dec_run {
+		unsigned int size;
+		unsigned int offset;
+		unsigned int consumed;
+		unsigned int err;
+		unsigned int dspl_status;
+		unsigned int dec_status;
+		unsigned int dpb_given;
+		unsigned int dpb_used;
+	} run[8];
+	unsigned int run_cnt;
+	unsigned int frame_errors;
 };
 
 struct s5p_mfc_enc {
