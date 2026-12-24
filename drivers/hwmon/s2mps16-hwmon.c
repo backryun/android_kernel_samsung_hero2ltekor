@@ -92,7 +92,10 @@ static int s2mps16_meter_measure(struct s2mps16_meter *m, u8 rail,
 	msleep(S2MPS16_ADC_ROUND_MS);
 
 	ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, S2MPS16_ADC_READ);
-	/* One transfer, as in Samsung's code */
+	/*
+	 * One transfer, as in Samsung's code. Read one by one, the slots come
+	 * as four values and four times 0.
+	 */
 	return ret ?: regmap_noinc_read(m->map, S2MPS16_REG_ADC_DATA, val,
 					S2MPS16_ADC_SLOTS);
 }
