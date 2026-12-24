@@ -47,6 +47,7 @@ struct max77854_charger {
 	struct delayed_work vbus_cleanup;
 	bool vbus_dirty;
 	unsigned int vout;
+	struct delayed_work battery_only;
 	/* as found at probe */
 	bool chg_on;
 	bool unlocked;
@@ -509,6 +510,90 @@ static const struct power_supply_desc max77854_charger_desc = {
 	.property_is_writeable = max77854_charger_property_is_writeable,
 };
 
+/*
+ * To measure what the phone draws while the cable stays in: run from the
+ * battery for some seconds. The charger's converter is switched off, so the
+ * fuel gauge sees the whole load. It comes back on by itself, at a restart of
+ * the driver and at shutdown.
+ */
+#define MAX77854_BATTERY_ONLY_MAX_S	900
+
+static struct max77854_charger *max77854_battery_only_chg;
+static DEFINE_MUTEX(max77854_battery_only_lock);
+
+static int max77854_battery_only(struct max77854_charger *chg, bool on)
+{
+	guard(mutex)(&chg->lock);
+	return max77854_charger_set_field(chg, MAX77854_CHG_REG_CNFG_00,
+					  MAX77854_CNFG_00_BUCK,
+					  on ? 0 : MAX77854_CNFG_00_BUCK);
+}
+
+static void max77854_battery_only_end(struct work_struct *work)
+{
+	struct max77854_charger *chg = container_of(to_delayed_work(work),
+						    struct max77854_charger,
+						    battery_only);
+
+	if (max77854_battery_only(chg, false)) {
+		dev_err_ratelimited(chg->dev, "cannot switch the converter back on\n");
+		schedule_delayed_work(&chg->battery_only, HZ);
+		return;
+	}
+	dev_info(chg->dev, "converter on again\n");
+}
+
+static int max77854_battery_only_set(const char *val,
+				     const struct kernel_param *kp)
+{
+	struct max77854_charger *chg;
+	unsigned int s, mode;
+	int ret = kstrtouint(val, 0, &s);
+
+	if (ret)
+		return ret;
+
+	guard(mutex)(&max77854_battery_only_lock);
+	chg = max77854_battery_only_chg;
+	if (!chg)
+		return -ENODEV;
+	if (!s) {
+		mod_delayed_work(system_wq, &chg->battery_only, 0);
+		return 0;
+	}
+	if (s > MAX77854_BATTERY_ONLY_MAX_S)
+		return -ERANGE;
+	ret = regmap_read(chg->map, MAX77854_CHG_REG_CNFG_00, &mode);
+	if (ret)
+		return ret;
+	if (mode & MAX77854_OTG_MASK)	/* the phone feeds the connector */
+		return -EBUSY;
+
+	/* The way back is armed first */
+	mod_delayed_work(system_wq, &chg->battery_only, s * HZ);
+	ret = max77854_battery_only(chg, true);
+	dev_info(chg->dev, "converter off for %u s (%d)\n", s, ret);
+	if (ret)
+		mod_delayed_work(system_wq, &chg->battery_only, 0);
+	return ret;
+}
+
+static const struct kernel_param_ops max77854_battery_only_ops = {
+	.set = max77854_battery_only_set,
+};
+module_param_cb(battery_only, &max77854_battery_only_ops, NULL, 0200);
+MODULE_PARM_DESC(battery_only, "Run from the battery for this many seconds (at most 900) with the cable in, 0 ends it");
+
+static void max77854_battery_only_forget(void *data)
+{
+	struct max77854_charger *chg = data;
+
+	scoped_guard(mutex, &max77854_battery_only_lock)
+		max77854_battery_only_chg = NULL;
+	if (cancel_delayed_work_sync(&chg->battery_only))
+		max77854_battery_only(chg, false);
+}
+
 /* One register out of the block read at probe, which starts at INT_MASK */
 static unsigned int max77854_charger_at(const u8 *regs, unsigned int reg)
 {
@@ -614,6 +699,20 @@ static int max77854_charger_probe(struct i2c_client *client)
 
 	i2c_set_clientdata(client, chg);
 
+	/* The boot loader leaves it on. Off means that a crash cut battery_only short */
+	if (!(cnfg_00 & MAX77854_CNFG_00_BUCK)) {
+		dev_warn(dev, "converter was off at probe, switching it on\n");
+		ret = max77854_battery_only(chg, false);
+		if (ret)
+			return ret;
+	}
+	INIT_DELAYED_WORK(&chg->battery_only, max77854_battery_only_end);
+	scoped_guard(mutex, &max77854_battery_only_lock)
+		max77854_battery_only_chg = chg;
+	ret = devm_add_action_or_reset(dev, max77854_battery_only_forget, chg);
+	if (ret)
+		return ret;
+
 	cfg.drv_data = chg;
 	cfg.fwnode = dev_fwnode(dev);
 	psy = devm_power_supply_register(dev, &max77854_charger_desc, &cfg);
@@ -626,6 +725,8 @@ static int max77854_charger_probe(struct i2c_client *client)
 
 static void max77854_charger_shutdown(struct i2c_client *client)
 {
+	if (READ_ONCE(max77854_battery_only_chg))
+		max77854_battery_only_forget(i2c_get_clientdata(client));
 	max77854_charger_restore(i2c_get_clientdata(client));
 }
 
