@@ -19,6 +19,7 @@
 #include <linux/hwmon.h>
 #include <linux/mfd/samsung/core.h>
 #include <linux/mfd/samsung/s2mps16.h>
+#include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
