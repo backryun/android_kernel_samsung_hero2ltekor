@@ -6,7 +6,9 @@
  *
  * The ADC has eight slots, each with the number of a regulator. A read here
  * puts the same regulator into all of them, waits for a full round and returns
- * the mean, then switches the ADC off again. That takes half a second.
+ * the mean, then switches the ADC off again. That takes half a second. The
+ * lowest and highest value of the eight are kept: if they are far apart on a
+ * quiet rail, the slots were not all set and the mean is worth nothing.
  *
  * Only the three registers of the ADC are written, and each byte is a transfer
  * of its own: Samsung's code writes the eight slots in one transfer, but what
@@ -64,12 +66,15 @@ struct s2mps16_meter {
 	struct regmap *map;
 	struct mutex lock;	/* one measurement at a time */
 	char label[S2MPS16_NR_RAILS][8];
+	/* Of the last measurement of each rail, in mA */
+	long lowest[S2MPS16_NR_RAILS];
+	long highest[S2MPS16_NR_RAILS];
 };
 
 static int s2mps16_meter_measure(struct s2mps16_meter *m, u8 rail,
-				 unsigned int *sum)
+				 unsigned int val[S2MPS16_ADC_SLOTS])
 {
-	unsigned int i, val;
+	unsigned int i;
 	int ret;
 
 	ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, 0);
@@ -87,21 +92,16 @@ static int s2mps16_meter_measure(struct s2mps16_meter *m, u8 rail,
 	msleep(S2MPS16_ADC_ROUND_MS);
 
 	ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, S2MPS16_ADC_READ);
-	*sum = 0;
-	for (i = 0; !ret && i < S2MPS16_ADC_SLOTS; i++) {
-		ret = regmap_read(m->map, S2MPS16_REG_ADC_DATA, &val);
-		if (!ret)
-			*sum += val;
-	}
+	for (i = 0; !ret && i < S2MPS16_ADC_SLOTS; i++)
+		ret = regmap_read(m->map, S2MPS16_REG_ADC_DATA, &val[i]);
 
 	return ret;
 }
 
-static int s2mps16_meter_read(struct device *dev, enum hwmon_sensor_types type,
-			      u32 attr, int channel, long *val)
+static int s2mps16_meter_update(struct s2mps16_meter *m, int channel, long *ma)
 {
-	struct s2mps16_meter *m = dev_get_drvdata(dev);
-	unsigned int ua, sum;
+	unsigned int val[S2MPS16_ADC_SLOTS], low = U32_MAX, high = 0, sum = 0;
+	unsigned int i, ua;
 	int ret, off;
 	u8 rail;
 
@@ -109,20 +109,50 @@ static int s2mps16_meter_read(struct device *dev, enum hwmon_sensor_types type,
 		rail = S2MPS16_ADC_BUCK(channel + 1);
 		ua = s2mps16_buck_ua[channel];
 	} else {
-		channel -= S2MPS16_NR_BUCKS;
-		rail = S2MPS16_ADC_LDO(channel + 1);
-		ua = LDO(s2mps16_ldo_ma[channel]);
+		i = channel - S2MPS16_NR_BUCKS;
+		rail = S2MPS16_ADC_LDO(i + 1);
+		ua = LDO(s2mps16_ldo_ma[i]);
 	}
 
-	mutex_lock(&m->lock);
-	ret = s2mps16_meter_measure(m, rail, &sum);
+	ret = s2mps16_meter_measure(m, rail, val);
 	off = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, 0);
-	mutex_unlock(&m->lock);
 	if (ret || off)
 		return ret ?: off;
 
-	*val = DIV_ROUND_CLOSEST(sum * ua, S2MPS16_ADC_SLOTS * 1000);
+	for (i = 0; i < S2MPS16_ADC_SLOTS; i++) {
+		sum += val[i];
+		low = min(low, val[i]);
+		high = max(high, val[i]);
+	}
+	m->lowest[channel] = DIV_ROUND_CLOSEST(low * ua, 1000);
+	m->highest[channel] = DIV_ROUND_CLOSEST(high * ua, 1000);
+	*ma = DIV_ROUND_CLOSEST(sum * ua, S2MPS16_ADC_SLOTS * 1000);
 	return 0;
+}
+
+static int s2mps16_meter_read(struct device *dev, enum hwmon_sensor_types type,
+			      u32 attr, int channel, long *val)
+{
+	struct s2mps16_meter *m = dev_get_drvdata(dev);
+	int ret = 0;
+
+	mutex_lock(&m->lock);
+	switch (attr) {
+	case hwmon_curr_input:
+		ret = s2mps16_meter_update(m, channel, val);
+		break;
+	case hwmon_curr_lowest:
+		*val = m->lowest[channel];
+		break;
+	case hwmon_curr_highest:
+		*val = m->highest[channel];
+		break;
+	default:
+		ret = -EOPNOTSUPP;
+	}
+	mutex_unlock(&m->lock);
+
+	return ret;
 }
 
 static int s2mps16_meter_read_string(struct device *dev,
@@ -142,7 +172,8 @@ static const struct hwmon_ops s2mps16_meter_ops = {
 };
 
 static const u32 s2mps16_meter_config[S2MPS16_NR_RAILS + 1] = {
-	[0 ... S2MPS16_NR_RAILS - 1] = HWMON_C_INPUT | HWMON_C_LABEL,
+	[0 ... S2MPS16_NR_RAILS - 1] = HWMON_C_INPUT | HWMON_C_LABEL |
+					HWMON_C_LOWEST | HWMON_C_HIGHEST,
 };
 
 static const struct hwmon_channel_info s2mps16_meter_curr = {
