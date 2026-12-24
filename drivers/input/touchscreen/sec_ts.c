@@ -791,12 +791,14 @@ static int sec_ts_suspend(struct device *dev)
 static int sec_ts_resume(struct device *dev)
 {
 	struct sec_ts *ts = dev_get_drvdata(dev);
+	int tries = 3;
 
 	guard(mutex)(&ts->lock);
 
+	/* Android believes it is on: nobody else would try again */
 	ts->suspended = false;
-	if (ts->enabled)
-		sec_ts_start(ts);
+	while (ts->enabled && sec_ts_start(ts) && --tries)
+		msleep(20);
 
 	return 0;
 }

@@ -481,5 +481,5 @@ err_mfc_wakeup:
 	s5p_mfc_clock_off(dev);
 	mfc_debug_leave();
 
-	return 0;
+	return ret;
 }

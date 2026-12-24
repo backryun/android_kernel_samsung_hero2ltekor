@@ -152,7 +152,7 @@ static int hero2_battery_health(unsigned int dtls00, unsigned int dtls01)
 static int hero2_battery_read(struct hero2_battery *hb,
 			      struct hero2_battery_state *st)
 {
-	unsigned int ok, dtls00, dtls01, ilim, status2, chgtyp;
+	unsigned int ok, mode, dtls00, dtls01, ilim, status2, chgtyp;
 	bool muic_ok;
 	int ret;
 
@@ -163,8 +163,14 @@ static int hero2_battery_read(struct hero2_battery *hb,
 	if (!ret)
 		ret = regmap_read(hb->charger, MAX77854_CHG_REG_DETAILS_01,
 				  &dtls01);
+	if (!ret)
+		ret = regmap_read(hb->charger, MAX77854_CHG_REG_CNFG_00, &mode);
 	if (ret)
 		return ret;
+
+	/* The 5 V that the phone itself feeds to an OTG device: no charger */
+	if (mode & MAX77854_CNFG_00_OTG)
+		ok &= ~MAX77854_INT_OK_CHGIN;
 
 	muic_ok = !regmap_read(hb->muic, MAX77854_MUIC_REG_STATUS2, &status2);
 	chgtyp = muic_ok ? FIELD_GET(MAX77854_STATUS2_CHGTYP, status2) :
