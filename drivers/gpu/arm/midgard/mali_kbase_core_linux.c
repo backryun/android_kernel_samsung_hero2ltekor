@@ -3265,8 +3265,8 @@ static int power_control_init(struct platform_device *pdev)
 		err = PTR_ERR(kbdev->regulator);
 		kbdev->regulator = NULL;
 		if (err == -EPROBE_DEFER) {
-			dev_err(&pdev->dev, "Failed to get regulator\n");
-			return err;
+			return dev_err_probe(&pdev->dev, err,
+					     "Failed to get regulator\n");
 		}
 		dev_info(kbdev->dev,
 			"Continuing without Mali regulator control\n");
@@ -3279,7 +3279,7 @@ static int power_control_init(struct platform_device *pdev)
 		err = PTR_ERR(kbdev->clock);
 		kbdev->clock = NULL;
 		if (err == -EPROBE_DEFER) {
-			dev_err(&pdev->dev, "Failed to get clock\n");
+			dev_err_probe(&pdev->dev, err, "Failed to get clock\n");
 			goto fail;
 		}
 		dev_info(kbdev->dev, "Continuing without Mali clock control\n");
@@ -3851,7 +3851,7 @@ static int kbase_platform_device_probe(struct platform_device *pdev)
 
 	err = power_control_init(pdev);
 	if (err) {
-		dev_err(&pdev->dev, "Power control initialization failed\n");
+		dev_err_probe(&pdev->dev, err, "Power control initialization failed\n");
 		kbase_platform_device_remove(pdev);
 		return err;
 	}
