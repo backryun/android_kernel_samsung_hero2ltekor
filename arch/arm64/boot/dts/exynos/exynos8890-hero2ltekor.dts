@@ -580,9 +580,12 @@
 			s2mps16_buck6: BUCK6 {
 				regulator-name = "vdd_g3d";
 				regulator-always-on;
-				/* Samsung's values for 260 and 650 MHz */
+				/*
+				 * Samsung's values for 260 MHz and for 650 MHz
+				 * on a cold chip (706.25 mV and 25 mV)
+				 */
 				regulator-min-microvolt = <600000>;
-				regulator-max-microvolt = <706250>;
+				regulator-max-microvolt = <731250>;
 			};
 
 			s2mps16_buck7: BUCK7 {

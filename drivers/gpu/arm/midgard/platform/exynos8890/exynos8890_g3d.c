@@ -37,6 +37,12 @@
 #define G3D8890_MAX_MEM_UV	800000
 
 /*
+ * On a cold chip Samsung adds this to vdd_g3d for every level, not to
+ * vdd_extra (GPU_VOLTAGE_OFFSET_MARGIN, gpu_tmu_notifier()).
+ */
+#define G3D8890_COLD_UV		25000
+
+/*
  * The clock during a PLL change: 528 MHz from BUS0_PLL, halved. Samsung's
  * dfsg3d_switches[] takes 528 MHz when 546 MHz or more is involved. The half
  * always does: it is slower than 338 MHz and so needs no more voltage.
@@ -297,6 +303,18 @@ static int g3d8890_set_clock(struct g3d8890 *g, const struct g3d8890_level *to)
 	return 0;
 }
 
+/* A cold GPU stays at the boot loader's level when its rail may not be raised */
+static bool g3d8890_held(const struct g3d8890 *g)
+{
+	return g->hold ||
+	       (g->cold && (!g->permit[G3D8890_PERMIT_VDD] || g->uv_failed));
+}
+
+static int g3d8890_margin(const struct g3d8890 *g)
+{
+	return g->cold && !g3d8890_held(g) ? G3D8890_COLD_UV : 0;
+}
+
 /* The regulator core waits for the ramp; the PMIC's register is not cached */
 static int g3d8890_set_rail(struct g3d8890 *g, struct g3d8890_rail *rail,
 			    int uv)
@@ -308,7 +326,7 @@ static int g3d8890_set_rail(struct g3d8890 *g, struct g3d8890_rail *rail,
 	/* After a failure neither rail is written any more */
 	if (g->uv_failed)
 		return -EIO;
-	if (uv > rail->max)
+	if (uv > rail->max + (rail == &g->vdd ? g3d8890_margin(g) : 0))
 		return -ERANGE;
 
 	ret = regulator_set_voltage(rail->reg, uv, uv);
@@ -331,7 +349,7 @@ static const struct g3d8890_level *g3d8890_pick(const struct g3d8890 *g,
 	const struct g3d8890_level *best = g->boot;
 	int i;
 
-	if (g->hold)
+	if (g3d8890_held(g))
 		return best;
 	for (i = 0; i < G3D8890_NR_LEVELS; i++) {
 		const struct g3d8890_level *l = &g->level[i];
@@ -350,18 +368,19 @@ const struct g3d8890_level *g3d8890_set_rate(struct g3d8890 *g,
 					     unsigned long hz)
 {
 	const struct g3d8890_level *to = g3d8890_pick(g, hz);
-	int uv = max(to->uv, g->found.uv);
+	int uv = max(to->uv + g3d8890_margin(g), g->found.uv);
 	int mem_uv = max(to->mem_uv, g->found.mem_uv);
 	int ret;
 
-	if (g->clk_failed || to == g->cur)
+	if (g->clk_failed)
 		return g->cur;
 
 	if (g3d8890_set_rail(g, &g->vmem, max(mem_uv, g->vmem.uv)) ||
 	    g3d8890_set_rail(g, &g->vdd, max(uv, g->vdd.uv)))
 		return g->cur;
 
-	ret = g3d8890_set_clock(g, to);
+	/* The same level with another margin: only the rail moves */
+	ret = to == g->cur ? 0 : g3d8890_set_clock(g, to);
 	if (ret) {
 		g->clk_failed = true;
 		dev_err(g->dev,

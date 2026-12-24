@@ -56,6 +56,8 @@ static struct {
 	bool pll_no_lock;
 	bool mux_stuck;
 	bool watch;		/* check the rails after every write */
+	bool was_cold;		/* the chip has been cold at some time */
+	int margin;		/* what vdd_g3d needs on top */
 	char log[512];
 } hw;
 
@@ -93,7 +95,8 @@ static void hw_mux_status(void)
  * What has to hold after every single write: both rails cover the clock the
  * GPU has at that moment, the memories stay above the logic by what Samsung's
  * steps have at most and at least, and the divided clock is not over Samsung's
- * 650 MHz / 3.
+ * 650 MHz / 3. On a chip that is cold before and after a request vdd_g3d also
+ * covers the margin all the time (hw.margin).
  */
 static void hw_check(void)
 {
@@ -107,12 +110,12 @@ static void hw_check(void)
 	for (i = NR_TABLE - 1; i > 0; i--)
 		if (g3d_dvfs.value[i * NR_CLOCKS] >= hz / 1000)
 			break;
-	CHECK(hw.vdd.uv >= (int)g3d_table.uv[i] &&
+	CHECK(hw.vdd.uv >= (int)g3d_table.uv[i] + hw.margin &&
 	      hw.vmem.uv >= (int)mem_table.uv[i],
 	      "%lu Hz with %d and %d uV after \"%s\"", hz, hw.vdd.uv,
 	      hw.vmem.uv, hw.log);
-	CHECK(distance >= 93750 && distance <= 200000, "%d uV apart after \"%s\"",
-	      distance, hw.log);
+	CHECK(distance >= 93750 - 25000 * hw.was_cold && distance <= 200000,
+	      "%d uV apart after \"%s\"", distance, hw.log);
 	CHECK(hz / hpm <= 216666667, "divided clock %lu Hz after \"%s\"",
 	      hz / hpm, hw.log);
 }
@@ -461,6 +464,7 @@ static void test_mem_failure(void)
 static void random_run(unsigned int seed, bool mem, bool faults)
 {
 	unsigned int i, top = 0;
+	int before = 0, now;
 
 	CHECK(!start(600000, 750000), "setup fails");
 	hw.watch = !faults;
@@ -484,8 +488,19 @@ static void random_run(unsigned int seed, bool mem, bool faults)
 				hw.uv_stuck = 600000 + 6250 * (rand() % 40);
 			}
 			break;
+		case 4:
+			g.cold = rand() % 2;
+			hw.was_cold |= g.cold;
+			break;
 		}
+		now = g.cold && !g.hold && g.permit[G3D8890_PERMIT_VDD] ? 25000 : 0;
+		hw.margin = before && now ? now : 0;
 		g3d8890_set_rate(&g, rand() % 700 * 1000000UL);
+		CHECK(faults || hw.vdd.uv == max(g.cur->uv + now, 600000),
+		      "%u MHz at %d uV, margin %d", g.cur->mhz, hw.vdd.uv, now);
+		CHECK(faults || !g.cold || now || g.cur == g.boot,
+		      "cold at %u MHz without the margin", g.cur->mhz);
+		before = now;
 		if (g.cur->mhz > top)
 			top = g.cur->mhz;
 	}
@@ -493,12 +508,14 @@ static void random_run(unsigned int seed, bool mem, bool faults)
 	CHECK(faults || top == (mem ? 650 : 419), "only %u MHz", top);
 	CHECK(mem || !hw.vmem.writes, "vdd_extra written %u times",
 	      hw.vmem.writes);
-	CHECK(hw.vdd.max_asked <= 706250 && hw.vmem.max_asked <= 800000,
+	CHECK(hw.vdd.max_asked <= (mem ? 731250 : 643750) &&
+	      hw.vmem.max_asked <= 800000,
 	      "asked for %d and %d uV", hw.vdd.max_asked, hw.vmem.max_asked);
 	if (faults)
 		return;
 
 	/* Locked again: both rails as the boot loader left them */
+	hw.margin = 0;
 	g.permit[G3D8890_PERMIT_VDD] = false;
 	g.permit[G3D8890_PERMIT_VMEM] = false;
 	g3d8890_set_rate(&g, ULONG_MAX);
@@ -522,6 +539,53 @@ static void test_hold(void)
 	g.hold = true;
 	step(ULONG_MAX, 260, "mux park;pll 260000000;mux pll;uv 600000;");
 	step(ULONG_MAX, 260, "");
+}
+
+static void test_cold(void)
+{
+	/* No permission: the boot loader's level and no voltage write */
+	CHECK(!start(600000, 750000), "setup fails");
+	hw.was_cold = true;
+	hw.watch = true;
+	g.cold = true;
+	step(ULONG_MAX, 260, "");
+
+	/* With it every level gets 25 mV more, vdd_extra does not */
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	step(0, 260, "uv 625000;");
+	step(ULONG_MAX, 419, "uv 643750;mux park;pll 419250000;mux pll;");
+	g.permit[G3D8890_PERMIT_VMEM] = true;
+	step(ULONG_MAX, 650,
+	     "mem 800000;uv 731250;mux park;hpm 3;pll 650000000;mux pll;");
+	step(ULONG_MAX, 650, "");
+
+	/* Warm and cold again: only the rail moves */
+	g.cold = false;
+	step(ULONG_MAX, 650, "uv 706250;");
+	g.cold = true;
+	step(ULONG_MAX, 650, "uv 731250;");
+
+	/* The restart and the lock give the boot loader's voltage back */
+	g.hold = true;
+	step(ULONG_MAX, 260,
+	     "mux park;hpm 2;pll 260000000;mux pll;uv 600000;mem 750000;");
+	g.hold = false;
+	step(ULONG_MAX, 650,
+	     "mem 800000;uv 731250;mux park;hpm 3;pll 650000000;mux pll;");
+	g.permit[G3D8890_PERMIT_VDD] = false;
+	step(ULONG_MAX, 260,
+	     "mux park;hpm 2;pll 260000000;mux pll;uv 600000;mem 750000;");
+
+	/* The rail refuses the margin: no faster level, no second write */
+	CHECK(!start(600000, 750000), "setup fails");
+	g.cold = true;
+	g.permit[G3D8890_PERMIT_VDD] = true;
+	hw.uv_bad = &hw.vdd;
+	hw.uv_error = -EIO;
+	step(ULONG_MAX, 260, "uv 643750;");
+	hw.uv_bad = NULL;
+	step(ULONG_MAX, 260, "");
+	CHECK(hw.vdd.writes == 1, "%u writes", hw.vdd.writes);
 }
 
 static void test_voltage_failure(void)
@@ -649,6 +713,7 @@ int main(void)
 	test_mem_unlocked();
 	test_mem_failure();
 	test_hold();
+	test_cold();
 	test_voltage_failure();
 	test_clock_failure();
 	test_found();

@@ -78,6 +78,7 @@ struct g3d8890 {
 	const struct g3d8890_level *cur;
 
 	bool hold;		/* stay at the boot loader's level */
+	bool cold;		/* every level needs more vdd_g3d */
 	bool permit[G3D8890_NR_PERMITS];
 	bool uv_failed;		/* a voltage write failed: no more of them */
 	bool clk_failed;	/* a clock step failed: hands off */

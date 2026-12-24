@@ -62,10 +62,14 @@
 
 /*
  * Below 15 C Samsung's kernel adds 25 mV to every level
- * (gpufreq_set_cur_temp(), gpu_tmu_notifier()). Here the GPU stays at the
- * boot loader's level instead.
+ * (gpufreq_set_cur_temp(), gpu_tmu_notifier()), and so does this code. As
+ * long as vdd_g3d may not be raised the GPU stays at the boot loader's level.
  */
-#define EXYNOS8890_COLD_MC		15000
+static int exynos8890_cold_mc = 15000;
+module_param(exynos8890_cold_mc, int, 0644);
+MODULE_PARM_DESC(exynos8890_cold_mc,
+		 "Below this temperature of the GPU, in thousandths of a degree, it gets 25 mV more (to try that on a warm chip)");
+
 #define EXYNOS8890_COLD_POLL_MS		2000
 
 /*
@@ -229,11 +233,19 @@ static int exynos8890_dvfs_cur_freq(struct device *dev, unsigned long *freq)
 }
 
 /* Holds the GPU at the boot loader's level, or lets it follow the load */
-static void exynos8890_dvfs_hold(struct exynos8890_gpu *gpu, bool hold)
+static void exynos8890_dvfs_hold(struct exynos8890_gpu *gpu, bool hold,
+				 bool cold)
 {
+	struct g3d8890 *g = &gpu->g3d;
+
 	mutex_lock(&gpu->devfreq->lock);
-	if (gpu->g3d.hold != hold) {
-		gpu->g3d.hold = hold;
+	if (g->hold != hold || g->cold != cold) {
+		if (g->cold != cold)
+			dev_info(gpu->kbdev->dev, "exynos8890: %s\n",
+				 cold ? "cold, every level gets 25 mV more" :
+				 "no longer cold");
+		g->hold = hold;
+		g->cold = cold;
 		update_devfreq(gpu->devfreq);
 	}
 	mutex_unlock(&gpu->devfreq->lock);
@@ -246,12 +258,14 @@ static void exynos8890_dvfs_cold_fn(struct work_struct *work)
 						  struct exynos8890_gpu,
 						  cold_work);
 	struct thermal_zone_device *tz;
+	bool unknown;
 	int temp;
 
 	tz = thermal_zone_get_zone_by_name("gpu-thermal");
-	exynos8890_dvfs_hold(gpu, IS_ERR(tz) ||
-			     thermal_zone_get_temp(tz, &temp) ||
-			     temp < EXYNOS8890_COLD_MC);
+	unknown = IS_ERR(tz) || thermal_zone_get_temp(tz, &temp);
+	exynos8890_dvfs_hold(gpu, unknown,
+			     !unknown &&
+			     temp < READ_ONCE(exynos8890_cold_mc));
 	queue_delayed_work(system_freezable_power_efficient_wq,
 			   &gpu->cold_work,
 			   msecs_to_jiffies(EXYNOS8890_COLD_POLL_MS));
@@ -265,7 +279,7 @@ static int exynos8890_dvfs_reboot(struct notifier_block *nb,
 						  reboot_nb);
 
 	cancel_delayed_work_sync(&gpu->cold_work);
-	exynos8890_dvfs_hold(gpu, true);
+	exynos8890_dvfs_hold(gpu, true, false);
 	return NOTIFY_OK;
 }
 
@@ -530,7 +544,7 @@ static void exynos8890_late_term(struct kbase_device *kbdev)
 
 	unregister_reboot_notifier(&gpu->reboot_nb);
 	cancel_delayed_work_sync(&gpu->cold_work);
-	exynos8890_dvfs_hold(gpu, true);
+	exynos8890_dvfs_hold(gpu, true, false);
 	devfreq_unregister_opp_notifier(kbdev->dev, gpu->devfreq);
 	devfreq_remove_device(gpu->devfreq);
 	gpu->devfreq = NULL;
