@@ -640,13 +640,48 @@ static const struct dw_mci_drv_data exynos_drv_data = {
 	.prepare_hs400_tuning	= dw_mci_exynos_prepare_hs400_tuning,
 };
 
+/*
+ * Exynos8890: with this bit the controller lets the clock controller stop its
+ * clocks while it is idle (automatic clock gating). A card that is being
+ * identified at 400 kHz does not stand that: no command gets an answer. So
+ * Samsung takes the bit away there ("card-init-hwacg-ctrl" in the device tree
+ * of the Galaxy S7).
+ */
+static void dw_mci_exynos8890_hwacg(struct dw_mci *host, bool on)
+{
+	u32 reg = mci_readl(host, FORCE_CLK_STOP);
+
+	if (on)
+		reg |= SDMMC_HWACG_CONTROL;
+	else
+		reg &= ~SDMMC_HWACG_CONTROL;
+	mci_writel(host, FORCE_CLK_STOP, reg);
+}
+
+static void dw_mci_exynos8890_set_ios(struct dw_mci *host, struct mmc_ios *ios)
+{
+	bool fast = ios->clock > 400000;
+
+	if (!fast)
+		dw_mci_exynos8890_hwacg(host, false);
+	dw_mci_exynos_set_ios(host, ios);
+	if (fast)
+		dw_mci_exynos8890_hwacg(host, true);
+}
+
+static int dw_mci_exynos8890_init(struct dw_mci *host)
+{
+	dw_mci_exynos8890_hwacg(host, false);
+	return dw_mci_exynos_priv_init(host);
+}
+
 /* Exynos8890 uses TMOUT[10:8] as a one-based extension count. */
 static const struct dw_mci_drv_data exynos8890_drv_data = {
 	.caps			= exynos_dwmmc_caps,
 	.num_caps		= ARRAY_SIZE(exynos_dwmmc_caps),
 	.common_caps		= MMC_CAP_CMD23,
-	.init			= dw_mci_exynos_priv_init,
-	.set_ios		= dw_mci_exynos_set_ios,
+	.init			= dw_mci_exynos8890_init,
+	.set_ios		= dw_mci_exynos8890_set_ios,
 	.parse_dt		= dw_mci_exynos_parse_dt,
 	.execute_tuning		= dw_mci_exynos_execute_tuning,
 	.prepare_hs400_tuning	= dw_mci_exynos_prepare_hs400_tuning,
