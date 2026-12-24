@@ -1056,6 +1056,81 @@ static void s5p_mfc_handle_frame_new(struct s5p_mfc_ctx *ctx, unsigned int err)
 	}
 }
 
+/* HERO2: keep what each run of the decoder was given and what came back */
+static void s5p_mfc_dec_note_run(struct s5p_mfc_ctx *ctx, unsigned int err)
+{
+	struct s5p_mfc_dec *dec = ctx->dec_priv;
+	struct s5p_mfc_dev *dev = ctx->dev;	/* for the register macros */
+	struct s5p_mfc_dec_run *run;
+	struct s5p_mfc_buf *src;
+	unsigned long flags;
+
+	run = &dec->run[dec->run_cnt++ % ARRAY_SIZE(dec->run)];
+	spin_lock_irqsave(&dev->irqlock, flags);
+	src = list_first_entry_or_null(&ctx->src_queue, struct s5p_mfc_buf, list);
+	run->size = src ? src->vb.vb2_buf.planes[0].bytesused : 0;
+	spin_unlock_irqrestore(&dev->irqlock, flags);
+	run->offset = dec->consumed;
+	run->consumed = s5p_mfc_get_consumed_stream();
+	run->err = err;
+	run->dspl_status = s5p_mfc_get_dspl_status();
+	run->dec_status = s5p_mfc_get_dec_status();
+	run->dpb_given = dec->dynamic_set;
+	run->dpb_used = mfc_get_dec_used_flag();
+}
+
+/*
+ * HERO2: one report for each instance. After an error the firmware may fail
+ * at every following frame, more than a thousand times a second.
+ */
+static void s5p_mfc_dec_report_error(struct s5p_mfc_ctx *ctx, unsigned int err)
+{
+	struct s5p_mfc_dec *dec = ctx->dec_priv;
+	unsigned int i, n = min_t(unsigned int, dec->run_cnt, ARRAY_SIZE(dec->run));
+	struct s5p_mfc_buf *src;
+	unsigned long flags;
+	unsigned int size;
+	u8 *data;
+
+	if (dec->frame_errors++)
+		return;
+
+	mfc_err_ctx("Interrupt Error: %d, run %u, codec %d, %dx%d, dpb %d\n", err,
+		    dec->run_cnt, ctx->codec_mode, ctx->img_width,
+		    ctx->img_height, ctx->dpb_count);
+	for (i = 0; i < n; i++) {
+		struct s5p_mfc_dec_run *run =
+			&dec->run[(dec->run_cnt - n + i) % ARRAY_SIZE(dec->run)];
+
+		mfc_err_ctx("run -%u: size %u offset %u consumed %u err %#x display %#x decode %#x dpb %#x used %#x\n",
+			    n - 1 - i, run->size, run->offset, run->consumed,
+			    run->err, run->dspl_status, run->dec_status,
+			    run->dpb_given, run->dpb_used);
+	}
+
+	if (ctx->is_drm)
+		return;
+
+	/* The hardware has finished with it, stop_streaming() waits for us */
+	spin_lock_irqsave(&ctx->dev->irqlock, flags);
+	src = list_first_entry_or_null(&ctx->src_queue, struct s5p_mfc_buf, list);
+	spin_unlock_irqrestore(&ctx->dev->irqlock, flags);
+	if (!src)
+		return;
+	size = src->vb.vb2_buf.planes[0].bytesused;
+	data = vb2_plane_vaddr(&src->vb.vb2_buf, 0);
+	if (!data || !size || size > vb2_plane_size(&src->vb.vb2_buf, 0))
+		return;
+	print_hex_dump(KERN_ERR, "mfc stream start: ", DUMP_PREFIX_OFFSET, 32, 1,
+		       data, min(size, 64U), false);
+	if (dec->consumed && dec->consumed < size)
+		print_hex_dump(KERN_ERR, "mfc stream at offset: ",
+			       DUMP_PREFIX_OFFSET, 32, 1, data + dec->consumed,
+			       min_t(unsigned int, size - dec->consumed, 64), false);
+	print_hex_dump(KERN_ERR, "mfc stream end: ", DUMP_PREFIX_OFFSET, 32, 1,
+		       data + size - min(size, 64U), min(size, 64U), false);
+}
+
 static void s5p_mfc_handle_frame_error(struct s5p_mfc_ctx *ctx,
 		unsigned int reason, unsigned int err)
 {
@@ -1087,7 +1162,7 @@ static void s5p_mfc_handle_frame_error(struct s5p_mfc_ctx *ctx,
 		return;
 	}
 
-	mfc_err_ctx("Interrupt Error: %d\n", err);
+	s5p_mfc_dec_report_error(ctx, err);
 
 	dec->dpb_flush = 0;
 	dec->remained = 0;
@@ -1735,6 +1810,10 @@ static irqreturn_t s5p_mfc_irq(int irq, void *priv)
 
 	dev->preempt_ctx = MFC_NO_INSTANCE_SET;
 	dev->continue_ctx = MFC_NO_INSTANCE_SET;
+
+	if (dec && (reason == S5P_FIMV_R2H_CMD_ERR_RET ||
+		    reason == S5P_FIMV_R2H_CMD_FRAME_DONE_RET))
+		s5p_mfc_dec_note_run(ctx, err);
 
 	switch (reason) {
 	case S5P_FIMV_R2H_CMD_ERR_RET:
