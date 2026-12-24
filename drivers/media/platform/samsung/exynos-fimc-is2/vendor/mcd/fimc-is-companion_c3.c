@@ -9,6 +9,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/crc32.h>
 #include <linux/io.h>
 #include <linux/ktime.h>
 #include <linux/of.h>
@@ -293,6 +294,29 @@ static int fimc_is_comp_spi_single_write(struct spi_device *spi, u16 addr, u16 d
 	return ret;
 }
 
+/*
+ * HERO2: bytes in wire order, see fimc_is_comp_spi_single_read(). The
+ * controller driver fills and empties the FIFO one word at a time. With words
+ * of one byte that takes longer than the transfer itself, so send whole
+ * 32-bit words where the length allows it. The controller sends the high byte
+ * of a word first: swap them. Changes @buf.
+ */
+static bool fimc_is_comp_spi_bytes;	/* the last firmware had a wrong CRC */
+
+static int fimc_is_comp_spi_send(struct spi_device *spi, u8 *buf, size_t len)
+{
+	struct spi_transfer t = { .tx_buf = buf, .len = len, .bits_per_word = 8 };
+
+	if (!(len % 4) && !READ_ONCE(fimc_is_comp_spi_bytes)) {
+		swab32_array((u32 *)buf, len / 4);
+		t.bits_per_word = 32;
+	}
+
+	comp_stat.spi_msgs++;
+	comp_stat.spi_bytes += len;
+	return spi_sync_transfer(spi, &t, 1);
+}
+
 /* Burst mode: <command><address><data data data ...>
  * Burst width: Maximun value is 512.
  */
@@ -301,7 +325,7 @@ static int fimc_is_comp_spi_burst_write(struct spi_device *spi,
 {
 	int ret = 0;
 	ulong i = 0, j = 0;
-	u8 tx_buf[512];
+	u8 tx_buf[512] __aligned(4);
 	size_t burst_size;
 
 	if (!fimc_is_comp_spi_target(spi))
@@ -326,12 +350,7 @@ static int fimc_is_comp_spi_burst_write(struct spi_device *spi,
 			}
 		}
 
-		/* HERO2: bytes in wire order, see fimc_is_comp_spi_single_read() */
-		spi->bits_per_word = 8;
-
-		comp_stat.spi_msgs++;
-		comp_stat.spi_bytes += j + 3;
-		ret = spi_write(spi, &tx_buf[0], j + 3);
+		ret = fimc_is_comp_spi_send(spi, tx_buf, j + 3);
 		if (ret) {
 			err("spi write error - can't write data");
 			goto p_err;
@@ -352,12 +371,7 @@ static int fimc_is_comp_spi_burst_write(struct spi_device *spi,
 		}
 	}
 
-	/* HERO2: bytes in wire order, see fimc_is_comp_spi_single_read() */
-	spi->bits_per_word = 8;
-
-	comp_stat.spi_msgs++;
-	comp_stat.spi_bytes += j + 3;
-	ret = spi_write(spi, &tx_buf[0], j + 3);
+	ret = fimc_is_comp_spi_send(spi, tx_buf, j + 3);
 	if (ret)
 		err("spi write error - can't write data");
 
@@ -1180,6 +1194,95 @@ static int fimc_is_comp_load_i2c_cal(struct fimc_is_core *core, u32 addr, int po
 	return ret;
 }
 
+/*
+ * HERO2: the same values as the 13 calls of fimc_is_comp_load_i2c_cal() below.
+ * Samsung sends them word by word over the chip's I2C port, which is
+ * bit-banged. That took 165 ms per module at each open. In the chip the 13
+ * pieces lie one behind the other, so this is one SPI message. The chip then
+ * works out the CRC of what it got.
+ */
+static int fimc_is_comp_load_spi_cal(struct fimc_is_core *core, int position)
+{
+	struct fimc_is_from_info *f;
+	u8 buf[FIMC_IS_COMPANION_LSC_PARAMETER_SIZE];
+	char *cal_buf;
+	unsigned int i, j, n = 0;
+	__le32 crc;
+	u32 addr;
+	int ret;
+
+	BUILD_BUG_ON(grasTuning_GASIndoorBeta - grasTuning_uParabolicCenterX +
+		     FIMC_IS_COMPANION_GRASTUNING_GASINDOORBETA_SIZE != sizeof(buf));
+	BUILD_BUG_ON(grasTuning_GASIndoorBeta_front - grasTuning_uParabolicCenterX_front +
+		     FIMC_IS_COMPANION_GRASTUNING_GASINDOORBETA_SIZE != sizeof(buf));
+
+	if (position == SENSOR_POSITION_REAR) {
+		if (!companion_lsc_isvalid)
+			return 0;
+		fimc_is_sec_get_sysfs_finfo(&f);
+		fimc_is_sec_get_cal_buf(&cal_buf);
+		addr = grasTuning_uParabolicCenterX;
+	} else {
+		if (!companion_front_lsc_isvalid)
+			return 0;
+		fimc_is_sec_get_sysfs_finfo_front(&f);
+		fimc_is_sec_get_front_cal_buf(&cal_buf);
+		addr = grasTuning_uParabolicCenterX_front;
+	}
+
+	/* in the order of the chip's addresses */
+	const struct {
+		u32 from;
+		u32 size;
+	} piece[] = {
+		{ f->lsc_i0_gain_addr, FIMC_IS_COMPANION_LSC_I0_SIZE },
+		{ f->lsc_j0_gain_addr, FIMC_IS_COMPANION_LSC_J0_SIZE },
+		{ f->lsc_a_gain_addr, FIMC_IS_COMPANION_LSC_A_SIZE },
+		{ f->lsc_k4_gain_addr, FIMC_IS_COMPANION_LSC_K4_SIZE },
+		{ f->lsc_scale_gain_addr, FIMC_IS_COMPANION_LSC_SCALE_SIZE },
+		{ f->grasTuning_AwbAshCord_N_addr,
+		  FIMC_IS_COMPANION_GRASTUNING_AWBASHCORD_SIZE },
+		{ f->grasTuning_awbAshCordIndexes_N_addr,
+		  FIMC_IS_COMPANION_GRASTUNING_AWBASHCORDINDEXES_SIZE },
+		{ f->grasTuning_GASAlpha_M__N_addr,
+		  FIMC_IS_COMPANION_GRASTUNING_GASALPHA_SIZE },
+		{ f->grasTuning_GASBeta_M__N_addr,
+		  FIMC_IS_COMPANION_GRASTUNING_GASBETA_SIZE },
+		{ f->grasTuning_GASOutdoorAlpha_N_addr,
+		  FIMC_IS_COMPANION_GRASTUNING_GASOUTDOORALPHA_SIZE },
+		{ f->grasTuning_GASOutdoorBeta_N_addr,
+		  FIMC_IS_COMPANION_GRASTUNING_GASOUTDOORBETA_SIZE },
+		{ f->grasTuning_GASIndoorAlpha_N_addr,
+		  FIMC_IS_COMPANION_GRASTUNING_GASINDOORALPHA_SIZE },
+		{ f->grasTuning_GASIndoorBeta_N_addr,
+		  FIMC_IS_COMPANION_GRASTUNING_GASINDOORBETA_SIZE },
+	};
+
+	/* The I2C port gets each 16-bit word with its high byte first, too */
+	for (i = 0; i < ARRAY_SIZE(piece); i++) {
+		if (n + piece[i].size > sizeof(buf))
+			return -EINVAL;
+		for (j = 0; j < piece[i].size; j += 2) {
+			buf[n++] = cal_buf[piece[i].from + j + 1];
+			buf[n++] = cal_buf[piece[i].from + j];
+		}
+	}
+	if (n != sizeof(buf))
+		return -EINVAL;
+
+	ret = fimc_is_comp_single_write(core, 0x6428, addr >> 16);
+	if (!ret)
+		ret = fimc_is_comp_single_write(core, 0x642A, (u16)addr);
+	if (!ret)
+		ret = fimc_is_comp_spi_burst_write(core->spi1.device, buf, n, 256,
+						   LITTLE_ENDIAN);
+	if (ret)
+		return ret;
+
+	crc = cpu_to_le32(~crc32_le(~0, buf, n));
+	return fimc_is_comp_check_crc32(core, addr, n, (char *)&crc);
+}
+
 #ifdef CONFIG_COMPANION_DCDC_USE
 /*
  * HERO2: Samsung keeps the power bin of the companion chip, one digit, in
@@ -1442,7 +1545,9 @@ int fimc_is_comp_loadcal(void *core_data, int position)
 		fimc_is_sec_get_sysfs_finfo_front(&sysfs_finfo);
 	}
 
-	if (fimc_is_sec_check_from_ver(core, position)) {
+	if (fimc_is_sec_check_from_ver(core, position) &&
+	    fimc_is_comp_load_spi_cal(core, position)) {
+		warn("calibration of module %d over SPI failed, now over I2C", position);
 		ret = fimc_is_comp_load_i2c_cal(core, sysfs_finfo->lsc_i0_gain_addr, position);
 		if (ret) {
 			err("fimc_is_comp_load_binary(0x%04x) fail", sysfs_finfo->lsc_i0_gain_addr);
@@ -1817,6 +1922,8 @@ retry:
 			ret_data->firmware_size - FIMC_IS_COMPANION_CRC_SIZE,
 			ret_data->firmware_crc32);
 	comp_stat.fw_crc = ret;
+	if (ret)
+		WRITE_ONCE(fimc_is_comp_spi_bytes, true);	/* for the retry */
 
 	if (fimc_is_sec_check_from_ver(core, core->current_position)) {
 		ret |= fimc_is_comp_check_cal_crc(core);

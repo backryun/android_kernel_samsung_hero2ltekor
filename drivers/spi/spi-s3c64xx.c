@@ -124,6 +124,7 @@
 #define S3C64XX_SPI_TRAILCNT_OFF	19
 
 #define S3C64XX_SPI_POLLING_SIZE	32
+#define S3C64XX_SPI_MIN_SLEEP_US	100
 
 #define msecs_to_loops(t) (loops_per_jiffy / 1000 * HZ * t)
 #define is_polling(x)	(x->cntrlr_info->polling)
@@ -632,9 +633,13 @@ static int s3c64xx_wait_for_pio(struct s3c64xx_spi_driver_data *sdd,
 	ms = (time_us / 1000);
 	ms += 10; /* some tolerance */
 
-	/* sleep during signal transfer time */
+	/*
+	 * Sleep during signal transfer time, but not when that is shorter than
+	 * what going to sleep and waking up costs.
+	 */
 	status = readl(regs + S3C64XX_SPI_STATUS);
-	if (RX_FIFO_LVL(status, sdd) < xfer->len)
+	if (time_us >= S3C64XX_SPI_MIN_SLEEP_US &&
+	    RX_FIFO_LVL(status, sdd) < xfer->len)
 		usleep_range(time_us / 2, time_us);
 
 	if (use_irq) {
