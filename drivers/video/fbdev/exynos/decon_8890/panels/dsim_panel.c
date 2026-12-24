@@ -312,11 +312,10 @@ static int dsim_panel_suspend(struct dsim_device *dsim)
 
 	if (panel->ops->exit) {
 		ret = panel->ops->exit(dsim);
-		if (ret) {
+		if (ret)
 			dsim_err("%s : failed to panel exit \n", __func__);
-			goto suspend_err;
-		}
 	}
+	/* Its power goes off either way, so the next display-on needs the init */
 	panel->state = PANEL_STATE_SUSPENED;
 
 suspend_err:
