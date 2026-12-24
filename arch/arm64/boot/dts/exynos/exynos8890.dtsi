@@ -683,11 +683,15 @@
 				 <&cmu_aud CLK_GOUT_AUD_PCLK_DBG>,
 				 <&cmu_aud CLK_GOUT_AUD_ACLK_ATCLK_AUD>,
 				 <&cmu_aud CLK_GOUT_AUD_SCLK_I2S>,
-				 <&cmu_aud CLK_GOUT_AUD_SCLK_I2S_BCLK>;
+				 <&cmu_aud CLK_GOUT_AUD_SCLK_I2S_BCLK>,
+				 <&cmu_aud CLK_MOUT_AUD_AUD_PLL_USER>,
+				 <&oscclk>,
+				 <&cmu_top CLK_FOUT_AUD_PLL>;
 			clock-names = "sfr0_ctrl", "sfr1", "ca5", "dmac",
 				      "sramc", "smmu_aclk", "smmu_pclk",
 				      "intr", "timer", "dbg", "atclk",
-				      "i2s_sclk", "i2s_bclk";
+				      "i2s_sclk", "i2s_bclk",
+				      "mux", "oscclk", "pll";
 			power-domains = <&pd_aud>;
 			#address-cells = <1>;
 			#size-cells = <1>;

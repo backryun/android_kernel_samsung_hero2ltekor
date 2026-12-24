@@ -24,8 +24,10 @@ properties:
     maxItems: 16
     description:
       The clock of the Top SFR region.  On the Exynos 8890 also every other
-      clock of the audio block that has to run while the block is in use;
-      they are all enabled as long as the device is bound.
+      clock of the audio block that has to run while the block is in use,
+      and the source mux of the block ("mux") with its two parents ("oscclk"
+      and "pll"). They are all enabled as long as the device is bound, except
+      that the PLL may stop in system sleep.
 
   clock-names:
     minItems: 1
