@@ -5,10 +5,10 @@
  * for the Exynos 8890 (drivers/rtc/rtc-sec.c).
  *
  * The ADC has eight slots, each with the number of a regulator. A read here
- * puts the same regulator into all of them, waits for a full round and returns
- * the mean, then switches the ADC off again. That takes half a second. The
- * lowest and highest value of the eight are kept: if they are far apart on a
- * quiet rail, the slots were not all set and the mean is worth nothing.
+ * puts the same regulator into all of them, takes the mean of all values for
+ * half a second and switches the ADC off again. The lowest and highest value
+ * are kept: if they are far apart on a quiet rail, the slots were not all set
+ * and the mean is worth nothing.
  *
  * Only the three registers of the ADC are written, and each byte written is a
  * transfer of its own: Samsung's code writes the eight slots in one transfer,
@@ -19,6 +19,7 @@
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/hwmon.h>
+#include <linux/math64.h>
 #include <linux/mfd/samsung/core.h>
 #include <linux/mfd/samsung/s2mps16.h>
 #include <linux/mod_devicetable.h>
@@ -35,10 +36,11 @@
 #define S2MPS16_ADC_READ	0xcf	/* on, read the slots from the first one */
 
 /*
- * One round of the eight slots. The S2MPS15 needs 33 ms for a slot as Samsung
- * set it up; the S2MPS16 is not documented.
+ * The ADC fills the eight slots over and over, in less than 2 ms as measured
+ * on the SM-G935K. They hold the last moment only, so take many rounds.
  */
-#define S2MPS16_ADC_ROUND_MS	500
+#define S2MPS16_ADC_ROUNDS	50
+#define S2MPS16_ADC_ROUND_US	10000
 
 /* Numbers of the regulators for the ADC, and microamperes per step */
 #define S2MPS16_ADC_BUCK(n)	(n)
@@ -71,41 +73,14 @@ struct s2mps16_meter {
 	long highest[S2MPS16_NR_RAILS];
 };
 
-static int s2mps16_meter_measure(struct s2mps16_meter *m, u8 rail,
-				 u8 val[S2MPS16_ADC_SLOTS])
+/* Mean, lowest and highest current of one rail, in mA */
+static int s2mps16_meter_measure(struct s2mps16_meter *m, int channel,
+				 unsigned int rounds, unsigned int round_us,
+				 long *ma)
 {
-	unsigned int i;
-	int ret;
-
-	ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, 0);
-	if (!ret)
-		ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2,
-				   S2MPS16_ADC_PROGRAM);
-	for (i = 0; !ret && i < S2MPS16_ADC_SLOTS; i++)
-		ret = regmap_write(m->map, S2MPS16_REG_ADC_DATA, rail);
-	if (!ret)
-		ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2,
-				   S2MPS16_ADC_ON);
-	if (ret)
-		return ret;
-
-	msleep(S2MPS16_ADC_ROUND_MS);
-
-	ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, S2MPS16_ADC_READ);
-	/*
-	 * One transfer, as in Samsung's code. Read one by one, the slots come
-	 * as four values and four times 0.
-	 */
-	return ret ?: regmap_noinc_read(m->map, S2MPS16_REG_ADC_DATA, val,
-					S2MPS16_ADC_SLOTS);
-}
-
-static int s2mps16_meter_update(struct s2mps16_meter *m, int channel, long *ma)
-{
-	unsigned int i, ua, low = U32_MAX, high = 0, sum = 0;
-	u8 val[S2MPS16_ADC_SLOTS];
+	unsigned int i, j, ua, low = U32_MAX, high = 0, sum = 0;
+	u8 rail, val[S2MPS16_ADC_SLOTS];
 	int ret, off;
-	u8 rail;
 
 	if (channel < S2MPS16_NR_BUCKS) {
 		rail = S2MPS16_ADC_BUCK(channel + 1);
@@ -116,19 +91,42 @@ static int s2mps16_meter_update(struct s2mps16_meter *m, int channel, long *ma)
 		ua = LDO(s2mps16_ldo_ma[i]);
 	}
 
-	ret = s2mps16_meter_measure(m, rail, val);
+	ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, 0);
+	if (!ret)
+		ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2,
+				   S2MPS16_ADC_PROGRAM);
+	for (i = 0; !ret && i < S2MPS16_ADC_SLOTS; i++)
+		ret = regmap_write(m->map, S2MPS16_REG_ADC_DATA, rail);
+	if (!ret)
+		ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2,
+				   S2MPS16_ADC_ON);
+
+	for (i = 0; !ret && i < rounds; i++) {
+		usleep_range(round_us, round_us + round_us / 10);
+		ret = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2,
+				   S2MPS16_ADC_READ);
+		/*
+		 * One transfer, as in Samsung's code. Read one by one, the
+		 * slots come as four values and four times 0.
+		 */
+		if (!ret)
+			ret = regmap_noinc_read(m->map, S2MPS16_REG_ADC_DATA,
+						val, sizeof(val));
+		for (j = 0; !ret && j < S2MPS16_ADC_SLOTS; j++) {
+			sum += val[j];
+			low = min_t(unsigned int, low, val[j]);
+			high = max_t(unsigned int, high, val[j]);
+		}
+	}
+
 	off = regmap_write(m->map, S2MPS16_REG_ADC_CTRL2, 0);
 	if (ret || off)
 		return ret ?: off;
 
-	for (i = 0; i < S2MPS16_ADC_SLOTS; i++) {
-		sum += val[i];
-		low = min_t(unsigned int, low, val[i]);
-		high = max_t(unsigned int, high, val[i]);
-	}
 	m->lowest[channel] = DIV_ROUND_CLOSEST(low * ua, 1000);
 	m->highest[channel] = DIV_ROUND_CLOSEST(high * ua, 1000);
-	*ma = DIV_ROUND_CLOSEST(sum * ua, S2MPS16_ADC_SLOTS * 1000);
+	*ma = DIV_ROUND_CLOSEST_ULL(mul_u32_u32(sum, ua),
+				    rounds * S2MPS16_ADC_SLOTS * 1000);
 	return 0;
 }
 
@@ -141,7 +139,8 @@ static int s2mps16_meter_read(struct device *dev, enum hwmon_sensor_types type,
 	mutex_lock(&m->lock);
 	switch (attr) {
 	case hwmon_curr_input:
-		ret = s2mps16_meter_update(m, channel, val);
+		ret = s2mps16_meter_measure(m, channel, S2MPS16_ADC_ROUNDS,
+					    S2MPS16_ADC_ROUND_US, val);
 		break;
 	case hwmon_curr_lowest:
 		*val = m->lowest[channel];
