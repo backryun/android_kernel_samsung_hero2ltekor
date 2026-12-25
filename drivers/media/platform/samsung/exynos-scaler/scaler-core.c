@@ -32,6 +32,7 @@
 #include <media/m2m1shot-helper.h>
 #include <media/v4l2-ioctl.h>
 #include <media/videobuf2-dma-contig.h>
+#include <media/videobuf2-exynos.h>
 
 #include "scaler.h"
 #include "scaler-regs.h"
@@ -1580,7 +1581,15 @@ static int sc_vb2_buf_prepare(struct vb2_buffer *vb)
 			vb2_set_plane_payload(vb, i, frame->bytesused[i]);
 	}
 
+	vb2_exynos_sync_for_device(vb);
+
 	return 0;
+}
+
+static void sc_vb2_buf_finish(struct vb2_buffer *vb)
+{
+	if (!V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type))
+		vb2_exynos_sync_for_cpu(vb);
 }
 
 static void sc_vb2_buf_queue(struct vb2_buffer *vb)
@@ -1620,6 +1629,7 @@ static void sc_vb2_stop_streaming(struct vb2_queue *vq)
 static const struct vb2_ops sc_vb2_ops = {
 	.queue_setup		= sc_vb2_queue_setup,
 	.buf_prepare		= sc_vb2_buf_prepare,
+	.buf_finish		= sc_vb2_buf_finish,
 	.buf_queue		= sc_vb2_buf_queue,
 	.start_streaming	= sc_vb2_start_streaming,
 	.stop_streaming		= sc_vb2_stop_streaming,
@@ -3206,3 +3216,4 @@ module_platform_driver(sc_driver);
 MODULE_AUTHOR("Sunyoung, Kang <sy0816.kang@samsung.com>");
 MODULE_DESCRIPTION("EXYNOS m2m scaler driver");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("DMA_BUF");

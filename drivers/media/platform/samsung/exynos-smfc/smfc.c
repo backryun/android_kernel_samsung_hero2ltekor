@@ -22,6 +22,7 @@
 #include <linux/mutex.h>
 
 #include <media/videobuf2-dma-contig.h>
+#include <media/videobuf2-exynos.h>
 
 #include "smfc.h"
 
@@ -205,6 +206,7 @@ static int smfc_vb2_buf_prepare(struct vb2_buffer *vb)
 			}
 		}
 
+		vb2_exynos_sync_for_device(vb);
 		return 0;
 	}
 
@@ -225,29 +227,22 @@ static int smfc_vb2_buf_prepare(struct vb2_buffer *vb)
 				offset, i, dbuf->size);
 			return -EINVAL;
 		}
-
-		/*
-		 * The APP segments written by the CPU in front of the stream
-		 * go to memory before the H/W writes behind them (Samsung's
-		 * videobuf2-ion cleaned the buffer here).
-		 */
-		dma_buf_end_cpu_access(dbuf, DMA_BIDIRECTIONAL);
 	}
+
+	/*
+	 * The APP segments written by the CPU in front of the stream go to
+	 * memory before the H/W writes behind them.
+	 */
+	vb2_exynos_sync_for_device(vb);
 
 	return 0;
 }
 
 static void smfc_vb2_buf_finish(struct vb2_buffer *vb)
 {
-	unsigned int i;
-
-	if (V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type) ||
-	    vb->memory != VB2_MEMORY_DMABUF)
-		return;
-
 	/* the CPU reads the stream the H/W wrote */
-	for (i = 0; i < vb->num_planes; i++)
-		dma_buf_begin_cpu_access(vb->planes[i].dbuf, DMA_BIDIRECTIONAL);
+	if (!V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type))
+		vb2_exynos_sync_for_cpu(vb);
 }
 
 static void smfc_vb2_buf_queue(struct vb2_buffer *vb)
