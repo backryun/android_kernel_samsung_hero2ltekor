@@ -262,6 +262,16 @@ static int exynos_ion_add_heap(struct device *dev, struct device_node *np)
 }
 
 #ifdef CONFIG_ION_EXYNOS_SELFTEST
+static size_t exynos_ion_selftest_lost(const u8 *p, u8 value, size_t size)
+{
+	size_t lost = 0;
+
+	while (size--)
+		lost += *p++ != value;
+
+	return lost;
+}
+
 /*
  * What a driver does with an ION buffer, once per heap at boot: allocate
  * from kernel context, map it into the kernel, attach and map it for a
@@ -277,7 +287,7 @@ static int exynos_ion_selftest_heap(struct device *dev, unsigned int id,
 	struct sg_table *sgt;
 	struct dma_buf *dmabuf;
 	phys_addr_t phys = 0;
-	size_t mapped = 0, len = 0;
+	size_t mapped = 0, len = 0, lost;
 	int i, ret;
 
 	dmabuf = ion_alloc(size, BIT(id), flags);
@@ -340,7 +350,27 @@ static int exynos_ion_selftest_heap(struct device *dev, unsigned int id,
 			ret = -ERANGE;
 	}
 
+	/*
+	 * videobuf2 undoes a mapping long after the device is done, when the
+	 * CPU may have written into the buffer again.  That must survive.
+	 */
+	memset(map.vaddr, 0xc3, size);
 	dma_buf_unmap_attachment_unlocked(attach, sgt, DMA_BIDIRECTIONAL);
+	lost = exynos_ion_selftest_lost(map.vaddr, 0xc3, size);
+	if (!ret && lost) {
+		dev_err(dev, "selftest: %zu of %zu bytes lost by the unmapping\n",
+			lost, size);
+		ret = -ENODATA;
+	}
+
+	/* That the check can fail: the same with a bare invalidation */
+	if (flags & ION_FLAG_CACHED) {
+		memset(map.vaddr, 0x3c, size);
+		exynos_ion_sync_dmabuf_for_cpu(dev, dmabuf, size,
+					       DMA_FROM_DEVICE);
+		dev_info(dev, "selftest: a bare invalidation loses %zu bytes\n",
+			 exynos_ion_selftest_lost(map.vaddr, 0x3c, size));
+	}
 detach:
 	dma_buf_detach(dmabuf, attach);
 vunmap:
