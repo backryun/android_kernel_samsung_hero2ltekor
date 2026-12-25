@@ -47,6 +47,7 @@
 #include <linux/of.h>
 #include <linux/pm.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <linux/input/sec_class.h>
@@ -630,8 +631,18 @@ static irqreturn_t bcm_irq_handler(int irq, void *pdata)
 	spin_unlock(&priv->irq_lock);
 
 	/* we don't want to queue work in suspending and shutdown */
-	if (!atomic_read(&priv->suspending))
+	if (!atomic_read(&priv->suspending)) {
 		queue_work(priv->serial_wq, &priv->rx_work.work);
+	} else {
+		/*
+		 * The line is masked now and cannot wake the phone any more,
+		 * so do not go to sleep with it.  The data is read after the
+		 * resume.  This also runs early in every resume that the hub
+		 * has caused, and has no effect there.
+		 */
+		pr_info("[SSPBBD]: data from the hub while suspended\n");
+		pm_system_wakeup();
+	}
 
 	return IRQ_HANDLED;
 }
@@ -756,13 +767,34 @@ static void bcm_spi_quiesce(struct bcm_spi_priv *priv)
 	flush_workqueue(priv->serial_wq);
 }
 
+/*
+ * Samsung's driver goes to sleep with the interrupt disabled.  In deep sleep
+ * that does no harm, the PMU watches the pin itself.  s2idle needs the
+ * interrupt: if HOST_REQ rises after this function and before the core has
+ * armed the wake-up interrupts, a disabled interrupt is masked and forgotten,
+ * HOST_REQ stays high, and nothing from the hub wakes the phone during that
+ * sleep.  So stop the transport, but leave the interrupt on.
+ */
 static int bcm_spi_suspend(struct device *dev)
 {
 	struct bcm_spi_priv *priv = dev_get_drvdata(dev);
+	unsigned long flags;
 
 	pr_info("[SSPBBD]: %s ++ \n", __func__);
-	bcm_spi_quiesce(priv);
-	pr_info("[SSPBBD]: %s -- \n", __func__);
+	atomic_set(&priv->suspending, 1);
+	synchronize_irq(priv->irq);
+	flush_workqueue(priv->serial_wq);
+
+	/* The work that has just ended may have left it off */
+	spin_lock_irqsave(&priv->irq_lock, flags);
+	if (priv->busy && !atomic_xchg(&priv->irq_enabled, 1))
+		enable_irq(priv->irq);
+	spin_unlock_irqrestore(&priv->irq_lock, flags);
+
+	/* The daemon is frozen: what it has not read waits for the resume */
+	pr_info("[SSPBBD]: %s -- %zu bytes unread\n", __func__,
+		(size_t)CIRC_CNT(priv->read_buf.head, priv->read_buf.tail,
+				 BCM_SPI_READ_BUF_SIZE));
 	return 0;
 }
 
