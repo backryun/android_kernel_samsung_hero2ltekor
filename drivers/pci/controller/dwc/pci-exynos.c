@@ -365,11 +365,20 @@ static const struct dw_pcie_host_ops exynos_pcie_host_ops = {
 };
 
 /* Exynos8890 specific functions */
-static bool exynos8890_pcie_link_up(struct dw_pcie *pci)
+/*
+ * The common code would read the state from the DBI, also when there is no
+ * link, and that is when the DBI must not be used.
+ */
+static enum dw_pcie_ltssm exynos8890_pcie_get_ltssm(struct dw_pcie *pci)
 {
 	u32 val = exynos_pcie_readl(pci->elbi_base, PCIE_ELBI_RDLH_LINKUP);
 
-	val = FIELD_GET(EXYNOS8890_PCIE_LTSSM_STATE, val);
+	return FIELD_GET(EXYNOS8890_PCIE_LTSSM_STATE, val);
+}
+
+static bool exynos8890_pcie_link_up(struct dw_pcie *pci)
+{
+	u32 val = exynos8890_pcie_get_ltssm(pci);
 
 	return val >= EXYNOS8890_PCIE_LTSSM_RCVRY_LOCK &&
 	       val <= EXYNOS8890_PCIE_LTSSM_L1_IDLE;
@@ -642,6 +651,7 @@ static int exynos8890_pcie_get_resources(struct exynos_pcie *ep,
 
 static const struct dw_pcie_ops exynos8890_dw_pcie_ops = {
 	.link_up = exynos8890_pcie_link_up,
+	.get_ltssm = exynos8890_pcie_get_ltssm,
 	.start_link = exynos8890_pcie_start_link,
 	.stop_link = exynos8890_pcie_stop_link,
 };
