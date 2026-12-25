@@ -253,9 +253,11 @@ static int ion_dma_buf_end_cpu_access(struct dma_buf *dmabuf,
 		goto unlock;
 
 	list_for_each_entry(a, &buffer->attachments, list) {
-		if (!a->mapped)
+		if (!a->mapped || dev_is_dma_coherent(a->dev))
 			continue;
+		/* The whole buffer, so once is enough for all devices */
 		dma_sync_sgtable_for_device(a->dev, a->table, direction);
+		break;
 	}
 unlock:
 	mutex_unlock(&buffer->lock);
