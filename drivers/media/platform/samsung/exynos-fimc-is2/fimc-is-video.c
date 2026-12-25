@@ -21,7 +21,6 @@
 #include <video/videonode.h>
 #include <linux/vmalloc.h>
 #include <linux/firmware.h>
-#include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <linux/scatterlist.h>
 #include <linux/videodev2.h>
@@ -29,6 +28,7 @@
 #include <linux/v4l2-mediabus.h>
 #include <linux/bug.h>
 
+#include <media/videobuf2-exynos.h>
 #include <media/videobuf2-v4l2.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
@@ -840,18 +840,12 @@ int fimc_is_queue_prepare(struct vb2_buffer *vb)
 	vctx->queue.buf_pre++;
 
 	/*
-	 * HERO2: the metadata (or frame sync) plane is what the HAL writes
-	 * with the CPU before it queues a buffer. Samsung's videobuf2 mapped
-	 * a dma-buf again at every queue, and the ION of 3.18 wrote a cached
-	 * buffer's dirty lines back for the device on each such mapping.
-	 * videobuf2 here keeps the mapping, so that plane is written back
-	 * here (ION does nothing for an uncached buffer). Nothing is
-	 * invalidated: no write of the kernel's can be lost.
+	 * HERO2: the HAL writes the metadata (or frame sync) plane with the
+	 * CPU before it queues a buffer. An app may have drawn into the image
+	 * planes of a preview buffer, and a line of that must not reach the
+	 * memory after the next frame has.
 	 */
-	if (vb->memory == VB2_MEMORY_DMABUF && vb->num_planes &&
-	    vb->planes[vb->num_planes - 1].dbuf)
-		dma_buf_end_cpu_access(vb->planes[vb->num_planes - 1].dbuf,
-				       DMA_TO_DEVICE);
+	vb2_exynos_sync_for_device(vb);
 
 	return 0;
 }
@@ -1400,6 +1394,14 @@ int fimc_is_video_dqbuf(struct fimc_is_video_ctx *vctx,
 		mverr("vb2_dqbuf is fail(%d)", vctx,  video, ret);
 		goto p_err;
 	}
+
+	/*
+	 * HERO2: a preview buffer that an app reads with the CPU (QR codes,
+	 * video calls) is cached. Without this parts of an older frame of the
+	 * same buffer are read from the caches.
+	 */
+	if (!V4L2_TYPE_IS_OUTPUT(buf->type))
+		vb2_exynos_sync_for_cpu(vb2_get_buffer(queue->vbq, buf->index));
 
 #ifdef DBG_IMAGE_DUMP
 	if ((vctx->video->id == DBG_IMAGE_DUMP_VIDEO) && (buf->index == DBG_IMAGE_DUMP_INDEX))
