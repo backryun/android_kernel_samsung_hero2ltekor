@@ -192,6 +192,35 @@ static const struct hwmon_chip_info s2mps16_meter_chip = {
 	.info = s2mps16_meter_info,
 };
 
+/*
+ * Log how the boot loader left the bucks and the LDOs. Nothing is written, and
+ * the interrupt registers, which a read clears, are not among these.
+ */
+static void s2mps16_meter_log_setup(struct device *dev, struct regmap *map)
+{
+	static const struct {
+		u8 first, last;
+	} part[] = {
+		{ S2MPS16_REG_CTRL1, S2MPS16_REG_CTRL2 },
+		{ S2MPS16_REG_CFG1, S2MPS16_REG_B9CTRL2 },
+		{ S2MPS16_REG_B11CTRL1, S2MPS16_REG_L13CTRL },
+		{ S2MPS16_REG_L25CTRL, S2MPS16_REG_AVP },
+		{ S2MPS16_REG_TCXO_CTRL, S2MPS16_REG_SQE_CTRL },
+	};
+	unsigned int i, reg, val;
+	u8 buf[32];
+
+	for (i = 0; i < ARRAY_SIZE(part); i++) {
+		for (reg = part[i].first; reg <= part[i].last; reg++) {
+			if (regmap_read(map, reg, &val))
+				return;
+			buf[reg - part[i].first] = val;
+		}
+		dev_info(dev, "registers from %#04x: %*ph\n", part[i].first,
+			 (int)(reg - part[i].first), buf);
+	}
+}
+
 static int s2mps16_meter_probe(struct platform_device *pdev)
 {
 	struct sec_pmic_dev *pmic = dev_get_drvdata(pdev->dev.parent);
@@ -223,6 +252,7 @@ static int s2mps16_meter_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 	dev_info(dev, "ADC_CTRL1 %#04x ADC_CTRL2 %#04x\n", ctrl1, ctrl2);
+	s2mps16_meter_log_setup(dev, m->map);
 
 	hwmon = devm_hwmon_device_register_with_info(dev, "s2mps16", m,
 						     &s2mps16_meter_chip, NULL);
