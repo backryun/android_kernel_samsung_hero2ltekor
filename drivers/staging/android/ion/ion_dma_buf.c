@@ -6,11 +6,14 @@
  */
 
 #include <linux/device.h>
+#include <linux/dma-map-ops.h>
 #include <linux/iosys-map.h>
 #include <linux/mm.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
+
+#include <asm/cacheflush.h>
 
 #include "ion_private.h"
 
@@ -98,6 +101,34 @@ static void ion_dma_buf_detatch(struct dma_buf *dmabuf,
 	kfree(a);
 }
 
+/*
+ * Let the CPU see what a device wrote into a cached buffer.
+ *
+ * The DMA API invalidates the CPU caches for this and may do so: between the
+ * mapping and the unmapping the buffer belongs to the device.  Users of
+ * videobuf2 do not keep to that.  It undoes a mapping when the next buffer is
+ * queued with the same index, and user space has owned the buffer since it was
+ * dequeued: the frame it was writing into it was thrown away.  So write the
+ * dirty lines back as well, line by line in one operation.  There are none
+ * from before the mapping, which has cleaned them; what is dirty now was
+ * written after the device had finished and is meant to stay.
+ */
+static void ion_dma_buf_sync_for_cpu(struct ion_buffer *buffer,
+				     enum dma_data_direction direction)
+{
+	struct scatterlist *sg;
+	int i;
+
+	if (direction == DMA_TO_DEVICE)
+		return;
+
+	for_each_sgtable_sg(buffer->sg_table, sg, i) {
+		unsigned long start = (unsigned long)sg_virt(sg);
+
+		dcache_clean_inval_poc(start, start + sg->length);
+	}
+}
+
 static struct sg_table *ion_map_dma_buf(struct dma_buf_attachment *attachment,
 					enum dma_data_direction direction)
 {
@@ -141,10 +172,13 @@ static void ion_unmap_dma_buf(struct dma_buf_attachment *attachment,
 
 	a->mapped = false;
 
-	if (!(buffer->flags & ION_FLAG_CACHED))
-		attrs |= DMA_ATTR_SKIP_CPU_SYNC;
+	if ((buffer->flags & ION_FLAG_CACHED) &&
+	    !(attrs & DMA_ATTR_SKIP_CPU_SYNC) &&
+	    !dev_is_dma_coherent(attachment->dev))
+		ion_dma_buf_sync_for_cpu(buffer, direction);
 
-	dma_unmap_sgtable(attachment->dev, table, direction, attrs);
+	dma_unmap_sgtable(attachment->dev, table, direction,
+			  attrs | DMA_ATTR_SKIP_CPU_SYNC);
 }
 
 static void ion_dma_buf_release(struct dma_buf *dmabuf)
@@ -173,9 +207,11 @@ static int ion_dma_buf_begin_cpu_access(struct dma_buf *dmabuf,
 		goto unlock;
 
 	list_for_each_entry(a, &buffer->attachments, list) {
-		if (!a->mapped)
+		if (!a->mapped || dev_is_dma_coherent(a->dev))
 			continue;
-		dma_sync_sgtable_for_cpu(a->dev, a->table, direction);
+		/* The whole buffer, so once is enough for all devices */
+		ion_dma_buf_sync_for_cpu(buffer, direction);
+		break;
 	}
 
 unlock:
