@@ -38,6 +38,7 @@
 #include <linux/scatterlist.h>
 #include <linux/sizes.h>
 #include <linux/vmalloc.h>
+#include <linux/workqueue.h>
 
 static struct cma *exynos_ion_cma[ION_NUM_MAX_HEAPS];
 
@@ -262,25 +263,45 @@ static int exynos_ion_add_heap(struct device *dev, struct device_node *np)
 }
 
 #ifdef CONFIG_ION_EXYNOS_SELFTEST
+/*
+ * Leave dirty lines in the caches: one byte per line.  Whole lines in a row, as
+ * memset() writes them, may go to memory past the caches.
+ */
+static void exynos_ion_selftest_dirty(u8 *p, u8 value, size_t size)
+{
+	size_t i;
+
+	for (i = 0; i < size; i += SMP_CACHE_BYTES)
+		WRITE_ONCE(p[i], value);
+}
+
 static size_t exynos_ion_selftest_lost(const u8 *p, u8 value, size_t size)
 {
-	size_t lost = 0;
+	size_t i, lost = 0;
 
-	while (size--)
-		lost += *p++ != value;
+	for (i = 0; i < size; i += SMP_CACHE_BYTES)
+		lost += READ_ONCE(p[i]) != value;
 
 	return lost;
 }
+
+struct exynos_ion_selftest {
+	struct device *dev;
+	unsigned int id;
+	unsigned int flags;
+};
 
 /*
  * What a driver does with an ION buffer, once per heap at boot: allocate
  * from kernel context, map it into the kernel, attach and map it for a
  * device, hand it back and forth, release.
  */
-static int exynos_ion_selftest_heap(struct device *dev, unsigned int id,
-				    unsigned int flags)
+static long exynos_ion_selftest_heap(void *arg)
 {
+	const struct exynos_ion_selftest *t = arg;
 	const size_t size = SZ_1M + PAGE_SIZE;
+	const unsigned int id = t->id, flags = t->flags;
+	struct device *dev = t->dev;
 	struct dma_buf_attachment *attach;
 	struct iosys_map map;
 	struct scatterlist *sg;
@@ -288,7 +309,8 @@ static int exynos_ion_selftest_heap(struct device *dev, unsigned int id,
 	struct dma_buf *dmabuf;
 	phys_addr_t phys = 0;
 	size_t mapped = 0, len = 0, lost;
-	int i, ret;
+	int i;
+	long ret;
 
 	dmabuf = ion_alloc(size, BIT(id), flags);
 	if (IS_ERR(dmabuf))
@@ -354,22 +376,27 @@ static int exynos_ion_selftest_heap(struct device *dev, unsigned int id,
 	 * videobuf2 undoes a mapping long after the device is done, when the
 	 * CPU may have written into the buffer again.  That must survive.
 	 */
-	memset(map.vaddr, 0xc3, size);
+	exynos_ion_selftest_dirty(map.vaddr, 0xc3, size);
 	dma_buf_unmap_attachment_unlocked(attach, sgt, DMA_BIDIRECTIONAL);
 	lost = exynos_ion_selftest_lost(map.vaddr, 0xc3, size);
 	if (!ret && lost) {
-		dev_err(dev, "selftest: %zu of %zu bytes lost by the unmapping\n",
-			lost, size);
+		dev_err(dev, "selftest: %zu of %zu lines lost by the unmapping\n",
+			lost, size / SMP_CACHE_BYTES);
 		ret = -ENODATA;
 	}
 
-	/* That the check can fail: the same with a bare invalidation */
+	/*
+	 * That the check can fail: the same with a bare invalidation.  If this
+	 * loses nothing, the check has proved nothing.
+	 */
 	if (flags & ION_FLAG_CACHED) {
-		memset(map.vaddr, 0x3c, size);
+		exynos_ion_selftest_dirty(map.vaddr, 0x3c, size);
 		exynos_ion_sync_dmabuf_for_cpu(dev, dmabuf, size,
 					       DMA_FROM_DEVICE);
-		dev_info(dev, "selftest: a bare invalidation loses %zu bytes\n",
-			 exynos_ion_selftest_lost(map.vaddr, 0x3c, size));
+		dev_info(dev, "selftest: CPU%u: a bare invalidation loses %zu of %zu lines\n",
+			 raw_smp_processor_id(),
+			 exynos_ion_selftest_lost(map.vaddr, 0x3c, size),
+			 size / SMP_CACHE_BYTES);
 	}
 detach:
 	dma_buf_detach(dmabuf, attach);
@@ -393,12 +420,19 @@ static void exynos_ion_selftest(struct device *dev)
 	n = ion_query_heaps_kernel(heaps, ARRAY_SIZE(heaps));
 	for (i = 0; i < n; i++) {
 		unsigned int id = heaps[i].heap_id;
-		int uncached = exynos_ion_selftest_heap(dev, id, 0);
-		int cached = exynos_ion_selftest_heap(dev, id, ION_FLAG_CACHED);
+		struct exynos_ion_selftest t = { .dev = dev, .id = id };
+		long uncached, little, big;
 
-		if (uncached || cached)
-			dev_err(dev, "selftest: heap %s (id %u) FAIL: uncached %d, cached %d\n",
-				heaps[i].name, id, uncached, cached);
+		uncached = exynos_ion_selftest_heap(&t);
+		/* The two kinds of cores have caches of their own */
+		t.flags = ION_FLAG_CACHED;
+		little = work_on_cpu(0, exynos_ion_selftest_heap, &t);
+		big = work_on_cpu(num_online_cpus() - 1,
+				  exynos_ion_selftest_heap, &t);
+
+		if (uncached || little || big)
+			dev_err(dev, "selftest: heap %s (id %u) FAIL: uncached %ld, cached %ld and %ld\n",
+				heaps[i].name, id, uncached, little, big);
 		else
 			dev_info(dev, "selftest: heap %s (id %u) PASS\n",
 				 heaps[i].name, id);
