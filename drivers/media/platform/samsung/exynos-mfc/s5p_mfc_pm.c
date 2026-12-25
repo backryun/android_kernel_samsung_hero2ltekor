@@ -67,6 +67,8 @@ int s5p_mfc_init_pm(struct s5p_mfc_dev *dev)
 	dev->pm.clock_on_steps = 0;
 	dev->pm.clock_off_steps = 0;
 	dev->pm.base_type = MFCBUF_INVALID;
+	/* __pm_stay_awake() copes with NULL */
+	dev->pm.stuck_ws = wakeup_source_register(dev->device, "mfc-bus-stuck");
 	pm_runtime_enable(dev->pm.device);
 
 	return 0;
@@ -75,6 +77,7 @@ int s5p_mfc_init_pm(struct s5p_mfc_dev *dev)
 void s5p_mfc_final_pm(struct s5p_mfc_dev *dev)
 {
 	pm_runtime_disable(dev->pm.device);
+	wakeup_source_unregister(dev->pm.stuck_ws);
 }
 
 /*
@@ -257,6 +260,13 @@ void s5p_mfc_clock_off(struct s5p_mfc_dev *dev)
 			do {
 				if (time_after(jiffies, timeout)) {
 					mfc_err_dev("Timeout while resetting MFC.\n");
+					/*
+					 * No system sleep from here on. An error
+					 * from s5p_mfc_suspend() alone would let
+					 * user space try again and again.
+					 */
+					dev->bus_stuck = true;
+					__pm_stay_awake(dev->pm.stuck_ws);
 					break;
 				}
 				val = MFC_READL(S5P_FIMV_MFC_BUS_RESET_CTRL);
@@ -276,7 +286,9 @@ void s5p_mfc_clock_off(struct s5p_mfc_dev *dev)
 		dev->pm.clock_off_steps |= 0x1 << 4;
 	} else {
 		dev->pm.clock_off_steps |= 0x1 << 7;
-		clk_disable(dev->pm.clock);
+		/* HERO2: see bus_stuck */
+		if (!dev->bus_stuck)
+			clk_disable(dev->pm.clock);
 	}
 	dev->pm.clock_off_steps |= 0x1 << 8;
 	state = atomic_read(&dev->clk_ref);
@@ -306,6 +318,12 @@ int s5p_mfc_power_off(struct s5p_mfc_dev *dev)
 	int ret;
 
 	MFC_TRACE_DEV("++ Power off\n");
+
+	/* HERO2: the runtime PM reference is kept on purpose */
+	if (dev->bus_stuck) {
+		dev_err(dev->device, "the bus side is stuck: left powered, no video codec until the next boot\n");
+		return 0;
+	}
 
 	atomic_set(&dev->pm.power, 0);
 

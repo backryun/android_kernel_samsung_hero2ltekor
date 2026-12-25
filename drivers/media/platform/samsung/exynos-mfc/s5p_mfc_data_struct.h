@@ -192,6 +192,7 @@ struct s5p_mfc_pm {
 	atomic_t	power;
 	struct device	*device;
 	spinlock_t	clklock;
+	struct wakeup_source *stuck_ws; /* HERO2: held once bus_stuck is set */
 
 	int clock_on_steps;
 	int clock_off_steps;
@@ -294,6 +295,15 @@ struct s5p_mfc_dev {
 	 * waits for an interrupt until the last instance is closed.
 	 */
 	bool hw_dead;
+	/*
+	 * HERO2: the bus side of the block did not become idle within
+	 * MFC_BW_TIMEOUT: an access is pending that cannot finish, after a
+	 * sysmmu fault for example. Gating the clock, switching the sysmmu
+	 * off or taking the power away then hangs the bus, and the phone with
+	 * it. Set for good: everything stays on, and hw_dead stays set, until
+	 * the next boot.
+	 */
+	bool bus_stuck;
 
 	/*
 	struct clk *clock1;
