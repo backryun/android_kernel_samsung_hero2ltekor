@@ -89,6 +89,7 @@ struct vfs7xxx {
 	bool opened;
 	bool powered;
 	bool power_at_resume;
+	bool wakes;
 	bool clks_on;
 	int sensor_type;
 
@@ -536,6 +537,11 @@ static void vfs7xxx_remove(struct platform_device *pdev)
 }
 
 /*
+ * With the interrupt on the HAL waits for a finger.  Then the sensor stays on,
+ * and a finger wakes the phone.  Android waits with the screen off only when
+ * the user has asked for that in the settings.  Samsung's kernel switches the
+ * sensor of this board off in any case.
+ *
  * Samsung also calls the secure monitor here (0x83000021 and 0x83000022).
  * That is for a sleep in which the blocks lose their registers.  This phone
  * sleeps in s2idle, where they keep them, and what the calls do is not known.
@@ -543,10 +549,17 @@ static void vfs7xxx_remove(struct platform_device *pdev)
 static int vfs7xxx_suspend(struct device *dev)
 {
 	struct vfs7xxx *vfs = dev_get_drvdata(dev);
+	int ret;
 
 	guard(mutex)(&vfs->lock);
 	if (vfs->clks_on)
 		return -EBUSY;
+
+	if (vfs->powered && READ_ONCE(vfs->irq_on)) {
+		ret = enable_irq_wake(vfs->irq);
+		vfs->wakes = !ret;
+		return ret;
+	}
 
 	vfs->power_at_resume = vfs->powered;
 	vfs7xxx_power(vfs, false);
@@ -558,6 +571,12 @@ static int vfs7xxx_resume(struct device *dev)
 	struct vfs7xxx *vfs = dev_get_drvdata(dev);
 
 	guard(mutex)(&vfs->lock);
+	if (vfs->wakes) {
+		disable_irq_wake(vfs->irq);
+		vfs->wakes = false;
+		return 0;
+	}
+
 	vfs7xxx_power(vfs, vfs->power_at_resume);
 	return 0;
 }
