@@ -215,6 +215,16 @@
 		method = "smc";
 	};
 
+	/*
+	 * Trustonic t-base, which the boot loader of the Galaxy S7 starts in
+	 * the secure world.  It raises this interrupt to get attention.
+	 */
+	tee: tee {
+		compatible = "samsung,exynos-tee";
+		interrupts = <GIC_SPI 223 IRQ_TYPE_EDGE_RISING>;
+		status = "disabled";
+	};
+
 	soc: soc@0 {
 		compatible = "simple-bus";
 		ranges = <0x0 0x0 0x0 0x20000000>;
