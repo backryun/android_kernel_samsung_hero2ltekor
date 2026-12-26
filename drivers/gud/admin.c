@@ -26,6 +26,7 @@
 #include <linux/random.h>
 #include <linux/delay.h>
 #include <linux/freezer.h>
+#include <linux/workqueue.h>
 
 #include "public/mc_user.h"
 #include "public/mc_admin.h"
@@ -497,7 +498,7 @@ end:
 	return obj;
 }
 
-static void mc_admin_sendcrashdump(void)
+static void crashdump_worker(struct work_struct *work)
 {
 	int ret = 0;
 
@@ -514,6 +515,17 @@ static void mc_admin_sendcrashdump(void)
 
 end:
 	channel_unlock();
+}
+
+static DECLARE_WORK(crashdump_work, crashdump_worker);
+
+/*
+ * This is called with the lock of the MCP queue, by the thread whose command
+ * got no answer.  It can be the daemon itself, so do not wait for the daemon.
+ */
+static void mc_admin_sendcrashdump(void)
+{
+	schedule_work(&crashdump_work);
 }
 
 static int tee_object_make(u32 spid, struct tee_object *obj)
