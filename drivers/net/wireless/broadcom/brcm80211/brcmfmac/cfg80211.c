@@ -8,6 +8,7 @@
 #include <linux/kernel.h>
 #include <linux/etherdevice.h>
 #include <linux/module.h>
+#include <linux/pm_wakeup.h>
 #include <linux/vmalloc.h>
 #include <net/cfg80211.h>
 #include <net/netlink.h>
@@ -3902,6 +3903,8 @@ brcmf_notify_sched_scan_results(struct brcmf_if *ifp,
 		goto out_err;
 	}
 
+	pm_wakeup_event(drvr->bus_if->dev, BRCMF_PNO_FOUND_HOLD_MS);
+
 	netinfo_start = brcmf_get_netinfo_array(pfn_result);
 	datalen = e->datalen - ((void *)netinfo_start - (void *)pfn_result);
 	if (datalen < result_count * sizeof(*netinfo)) {
@@ -4238,6 +4241,15 @@ static s32 brcmf_cfg80211_resume(struct wiphy *wiphy)
 	if (cfg->wowl.hostwake)
 		brcmf_hostwake_resume(cfg, ifp);
 
+	/*
+	 * The event that woke the host comes with the answer to the next
+	 * command and not by itself, so give the firmware one.
+	 */
+	if (cfg->wowl.pno) {
+		brcmf_set_mpc(ifp, 1);
+		cfg->wowl.pno = false;
+	}
+
 	if (cfg->wowl.active) {
 		brcmf_report_wowl_wakeind(wiphy, ifp);
 		brcmf_fil_iovar_int_set(ifp, "wowl_clear", 0);
@@ -4339,6 +4351,7 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 	struct net_device *ndev = cfg_to_ndev(cfg);
 	struct brcmf_if *ifp = netdev_priv(ndev);
 	struct brcmf_cfg80211_vif *vif;
+	bool keep_pno;
 
 	brcmf_dbg(TRACE, "Enter\n");
 
@@ -4348,13 +4361,30 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 	if (!check_vif_up(ifp->vif))
 		goto exit;
 
+	/*
+	 * Unassociated and with a host wake line the firmware can go on looking
+	 * for a known network. The event that it found one wakes the host, and
+	 * nothing has to be told to the user space, which has its request
+	 * running all the time.
+	 */
+	keep_pno = wowl && cfg->pub->bus_if->oob_wake &&
+		   !brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL) &&
+		   !test_bit(BRCMF_VIF_STATUS_CONNECTED, &ifp->vif->sme_state) &&
+		   brcmf_pno_is_active(cfg->pno);
+
 	/* Stop scheduled scan */
-	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_PNO))
+	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_PNO) && !keep_pno)
 		brcmf_cfg80211_sched_scan_stop(wiphy, ndev, 0);
 
 	/* end any scanning */
 	if (test_bit(BRCMF_SCAN_STATUS_BUSY, &cfg->scan_status))
 		brcmf_abort_scanning(cfg);
+
+	if (keep_pno) {
+		brcmf_set_mpc(ifp, 1);
+		cfg->wowl.pno = true;
+		goto exit;
+	}
 
 	/* without wowl commands there is nothing to stay awake for unassociated */
 	if (wowl && !brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL) &&
