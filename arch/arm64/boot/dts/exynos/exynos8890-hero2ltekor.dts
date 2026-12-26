@@ -112,6 +112,31 @@
 		};
 	};
 
+	/*
+	 * Fingerprint sensor in the home key, Synaptics Viper2.  It hangs on
+	 * SPI4 with its pins in GPF3.  Both belong to the secure world, which
+	 * talks to the sensor on its own: spi_4 must stay disabled and nothing
+	 * may touch GPF3.  Linux switches the supply (an LDO behind GPE3[0])
+	 * and the clocks, which the secure world cannot do.
+	 *
+	 * GPE3[2] tells which maker's sensor is built in, low is this one.
+	 *
+	 * Lines and pulls are those of the stock device tree's
+	 * "vfsspi-spi@0" node.
+	 */
+	fingerprint {
+		compatible = "synaptics,vfs7xxx";
+		interrupts-extended = <&gpa1 3 IRQ_TYPE_EDGE_RISING>;
+		data-ready-gpios = <&gpa1 3 (GPIO_ACTIVE_HIGH | GPIO_PULL_DOWN)>;
+		reset-gpios = <&gpi1 3 (GPIO_ACTIVE_LOW | GPIO_PULL_DISABLE)>;
+		ldo-gpios = <&gpe3 0 (GPIO_ACTIVE_HIGH | GPIO_PULL_DISABLE)>;
+		vendor-gpios = <&gpe3 2 (GPIO_ACTIVE_HIGH | GPIO_PULL_DISABLE)>;
+		clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_GPIO_FF>,
+			 <&cmu_peric1 CLK_GOUT_PERIC1_PCLK_SPI4>,
+			 <&cmu_peric1 CLK_GOUT_PERIC1_SCLK_SPI4>;
+		clock-names = "pins", "bus", "spi";
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
