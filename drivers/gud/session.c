@@ -630,7 +630,7 @@ int session_wsms_remove(struct tee_session *session,
 {
 	struct wsm *wsms[MC_MAP_MAX] = { 0 };
 	struct mcp_buffer_map maps[MC_MAP_MAX];
-	int i, ret = 0;
+	int i, j, ret = 0;
 	bool at_least_one = false;
 
 	if (!session) {
@@ -671,6 +671,16 @@ int session_wsms_remove(struct tee_session *session,
 			mc_dev_err("maps[%d] va=%llx len mismatch: %u != %u\n",
 				   i, bufs[i].va, wsm->len, bufs[i].len);
 			goto out;
+		}
+
+		/* It is freed below, so it must not be here twice */
+		for (j = 0; j < i; j++) {
+			if (wsms[j] == wsm) {
+				ret = -EINVAL;
+				mc_dev_err("maps[%d] and maps[%d] are the same\n",
+					   j, i);
+				goto out;
+			}
 		}
 
 		wsms[i] = wsm;
