@@ -62,7 +62,12 @@ static void session_close_worker(struct work_struct *work)
 	mcp_session = container_of(work, struct mcp_session, close_work);
 	mc_dev_devel("session %x worker", mcp_session->id);
 	session = container_of(mcp_session, struct tee_session, mcp_session);
-	if (!mcp_close_session(mcp_session))
+	/* The exit code can come twice */
+	if (mcp_session->state == MCP_SESSION_CLOSED)
+		return;
+
+	/* If the TA needs more time, its exit code starts the worker again */
+	if (mcp_close_session(mcp_session) != -EAGAIN)
 		complete(&session->close_completion);
 }
 
@@ -389,7 +394,11 @@ int session_close(struct tee_session *session)
 		mc_dev_devel("wait for session %x worker",
 			     session->mcp_session.id);
 		wait_for_completion(&session->close_completion);
-		break;
+		/* A second exit code may have queued it again */
+		cancel_work_sync(&session->mcp_session.close_work);
+		if (session->mcp_session.state == MCP_SESSION_CLOSED)
+			break;
+		fallthrough;
 	default:
 		mc_dev_err("failed to close session %x in SWd\n",
 			   session->mcp_session.id);
