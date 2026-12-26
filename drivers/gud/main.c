@@ -531,6 +531,8 @@ static struct platform_driver mc_plat_driver = {
 		.name = "mcd",
 		.of_match_table = of_match_table,
 		.suppress_bind_attrs = true,
+		/* the start waits up to 10 s for an answer, do not hold up the boot */
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	}
 };
 builtin_platform_driver(mc_plat_driver);
