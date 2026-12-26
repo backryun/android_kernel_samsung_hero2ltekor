@@ -37,6 +37,7 @@
 #include <linux/platform_device.h>
 #include <linux/scatterlist.h>
 #include <linux/sizes.h>
+#include <linux/smp.h>
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 
@@ -263,16 +264,33 @@ static int exynos_ion_add_heap(struct device *dev, struct device_node *np)
 }
 
 #ifdef CONFIG_ION_EXYNOS_SELFTEST
-/*
- * Leave dirty lines in the caches: one byte per line.  Whole lines in a row, as
- * memset() writes them, may go to memory past the caches.
- */
-static void exynos_ion_selftest_dirty(u8 *p, u8 value, size_t size)
+struct exynos_ion_selftest_write {
+	u8 *p;
+	u8 value;
+	size_t size;
+};
+
+static void exynos_ion_selftest_dirty_fn(void *arg)
 {
+	const struct exynos_ion_selftest_write *w = arg;
 	size_t i;
 
-	for (i = 0; i < size; i += SMP_CACHE_BYTES)
-		WRITE_ONCE(p[i], value);
+	for (i = 0; i < w->size; i += SMP_CACHE_BYTES)
+		WRITE_ONCE(w->p[i], w->value);
+}
+
+/*
+ * Leave dirty lines in the caches of @cpu: one byte per line.  Whole lines in
+ * a row, as memset() writes them, may go to memory past the caches.
+ */
+static void exynos_ion_selftest_dirty(unsigned int cpu, u8 *p, u8 value,
+				      size_t size)
+{
+	struct exynos_ion_selftest_write w = {
+		.p = p, .value = value, .size = size,
+	};
+
+	smp_call_function_single(cpu, exynos_ion_selftest_dirty_fn, &w, 1);
 }
 
 static size_t exynos_ion_selftest_lost(const u8 *p, u8 value, size_t size)
@@ -289,6 +307,7 @@ struct exynos_ion_selftest {
 	struct device *dev;
 	unsigned int id;
 	unsigned int flags;
+	unsigned int writer;	/* the CPU that fills the buffer again */
 };
 
 /*
@@ -376,7 +395,7 @@ static long exynos_ion_selftest_heap(void *arg)
 	 * videobuf2 undoes a mapping long after the device is done, when the
 	 * CPU may have written into the buffer again.  That must survive.
 	 */
-	exynos_ion_selftest_dirty(map.vaddr, 0xc3, size);
+	exynos_ion_selftest_dirty(t->writer, map.vaddr, 0xc3, size);
 	dma_buf_unmap_attachment_unlocked(attach, sgt, DMA_BIDIRECTIONAL);
 	lost = exynos_ion_selftest_lost(map.vaddr, 0xc3, size);
 	if (!ret && lost) {
@@ -390,13 +409,13 @@ static long exynos_ion_selftest_heap(void *arg)
 	 * loses nothing, the check has proved nothing.
 	 */
 	if (flags & ION_FLAG_CACHED) {
-		exynos_ion_selftest_dirty(map.vaddr, 0x3c, size);
+		exynos_ion_selftest_dirty(t->writer, map.vaddr, 0x3c, size);
 		exynos_ion_sync_dmabuf_for_cpu(dev, dmabuf, size,
 					       DMA_FROM_DEVICE);
-		dev_info(dev, "selftest: CPU%u: a bare invalidation loses %zu of %zu lines\n",
+		dev_info(dev, "selftest: a bare invalidation on CPU%u loses %zu of %zu lines of CPU%u\n",
 			 raw_smp_processor_id(),
 			 exynos_ion_selftest_lost(map.vaddr, 0x3c, size),
-			 size / SMP_CACHE_BYTES);
+			 size / SMP_CACHE_BYTES, t->writer);
 	}
 detach:
 	dma_buf_detach(dmabuf, attach);
@@ -411,6 +430,7 @@ put:
 static void exynos_ion_selftest(struct device *dev)
 {
 	struct ion_heap_data heaps[ION_NUM_MAX_HEAPS];
+	const unsigned int last = num_online_cpus() - 1;
 	size_t i, n;
 
 	/* the mapping below is for a test, any address will do */
@@ -424,11 +444,16 @@ static void exynos_ion_selftest(struct device *dev)
 		long uncached, little, big;
 
 		uncached = exynos_ion_selftest_heap(&t);
-		/* The two kinds of cores have caches of their own */
+		/*
+		 * One kind of core writes, the other one undoes the mapping.
+		 * DC IVAC of a Cortex-A53 throws away the dirty lines of a
+		 * Mongoose core, no other pair loses anything.
+		 */
 		t.flags = ION_FLAG_CACHED;
+		t.writer = last;
 		little = work_on_cpu(0, exynos_ion_selftest_heap, &t);
-		big = work_on_cpu(num_online_cpus() - 1,
-				  exynos_ion_selftest_heap, &t);
+		t.writer = 0;
+		big = work_on_cpu(last, exynos_ion_selftest_heap, &t);
 
 		if (uncached || little || big)
 			dev_err(dev, "selftest: heap %s (id %u) FAIL: uncached %ld, cached %ld and %ld\n",
