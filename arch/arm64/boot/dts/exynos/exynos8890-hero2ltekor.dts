@@ -236,6 +236,15 @@
 			record-size = <0x20000>;
 		};
 
+		/*
+		 * Two logs of TIMA, 1 MB each.  The second one belongs to the
+		 * secure world.  Samsung's kernel leaves the area unmapped.
+		 */
+		tima-log@b1000000 {
+			reg = <0x0 0xb1000000 0x200000>;
+			no-map;
+		};
+
 		cont_splash_mem: framebuffer@e2a00000 {
 			reg = <0x0 0xe2a00000 (1440 * 2560 * 4)>;
 			no-map;
