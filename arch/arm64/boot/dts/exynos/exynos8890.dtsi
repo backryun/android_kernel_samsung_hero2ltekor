@@ -657,6 +657,18 @@
 		};
 
 		/*
+		 * The registers belong to the secure world.  Samsung's kernel
+		 * asks the firmware for random numbers with the calls that
+		 * the Exynos 850 knows, too.
+		 */
+		trng: rng {
+			compatible = "samsung,exynos850-trng";
+			clocks = <&cmu_imem CLK_GOUT_IMEM_ACLK_SSS>,
+				 <&cmu_imem CLK_GOUT_IMEM_PCLK_SSS>;
+			clock-names = "secss", "pclk";
+		};
+
+		/*
 		 * Audio block.  The clocks are those Samsung's kernel keeps
 		 * running whenever the block is in use (its clock group
 		 * "gate_aud_common") and the two serial clock gates of the
