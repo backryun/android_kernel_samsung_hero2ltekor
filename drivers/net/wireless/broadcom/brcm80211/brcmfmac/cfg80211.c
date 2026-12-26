@@ -4339,6 +4339,7 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 	struct net_device *ndev = cfg_to_ndev(cfg);
 	struct brcmf_if *ifp = netdev_priv(ndev);
 	struct brcmf_cfg80211_vif *vif;
+	bool keep_pno;
 
 	brcmf_dbg(TRACE, "Enter\n");
 
@@ -4348,13 +4349,29 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 	if (!check_vif_up(ifp->vif))
 		goto exit;
 
+	/*
+	 * Unassociated and with a host wake line the firmware can go on looking
+	 * for a known network. The event that it found one wakes the host, and
+	 * nothing has to be told to the user space, which has its request
+	 * running all the time.
+	 */
+	keep_pno = wowl && cfg->pub->bus_if->oob_wake &&
+		   !brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL) &&
+		   !test_bit(BRCMF_VIF_STATUS_CONNECTED, &ifp->vif->sme_state) &&
+		   brcmf_pno_is_active(cfg->pno);
+
 	/* Stop scheduled scan */
-	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_PNO))
+	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_PNO) && !keep_pno)
 		brcmf_cfg80211_sched_scan_stop(wiphy, ndev, 0);
 
 	/* end any scanning */
 	if (test_bit(BRCMF_SCAN_STATUS_BUSY, &cfg->scan_status))
 		brcmf_abort_scanning(cfg);
+
+	if (keep_pno) {
+		brcmf_set_mpc(ifp, 1);
+		goto exit;
+	}
 
 	/* without wowl commands there is nothing to stay awake for unassociated */
 	if (wowl && !brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL) &&

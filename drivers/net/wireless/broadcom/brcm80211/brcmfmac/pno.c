@@ -496,6 +496,11 @@ int brcmf_pno_start_sched_scan(struct brcmf_if *ifp,
 	return 0;
 }
 
+bool brcmf_pno_is_active(struct brcmf_pno_info *pi)
+{
+	return pi->n_reqs > 0;
+}
+
 int brcmf_pno_stop_sched_scan(struct brcmf_if *ifp, u64 reqid)
 {
 	struct brcmf_pno_info *pi;

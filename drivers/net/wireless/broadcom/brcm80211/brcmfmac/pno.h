@@ -23,6 +23,13 @@ int brcmf_pno_start_sched_scan(struct brcmf_if *ifp,
 			       struct cfg80211_sched_scan_request *req);
 
 /**
+ * brcmf_pno_is_active - is there any scheduled scan request.
+ *
+ * @pi: pno object used.
+ */
+bool brcmf_pno_is_active(struct brcmf_pno_info *pi);
+
+/**
  * brcmf_pno_stop_sched_scan - terminate scheduled scan on device.
  *
  * @ifp: interface object used.
