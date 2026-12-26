@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config TRUSTONIC_TEE
+	tristate "Trustonic t-base secure world of the Exynos 8890"
+	depends on ARCH_EXYNOS && ARM64
+	select CRYPTO_LIB_SHA1
+	help
+	  Driver for the secure operating system that the boot loader of the
+	  Galaxy S7 starts, t-base (Kinibi) 310B.  It gives the TEE daemon
+	  /dev/mobicore and the clients /dev/mobicore-user.
+
+	  A module cannot be removed again: the secure world keeps using the
+	  memory that the driver shares with it.
+
+config TRUSTONIC_TEE_DEBUG
+	bool "Trace the calls into the secure world"
+	depends on TRUSTONIC_TEE
+	help
+	  Print every call and every message.  The kernel log gets long.

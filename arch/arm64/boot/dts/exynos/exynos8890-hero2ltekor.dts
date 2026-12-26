@@ -1943,6 +1943,11 @@
 	status = "okay";
 };
 
+/* fingerprint, screen lock and keys of the stock firmware live there */
+&tee {
+	status = "okay";
+};
+
 /*
  * Camera: FIMC-IS with Samsung's driver. Everything below is Samsung's device
  * tree for this board revision (9) in the syntax of this tree; the driver
