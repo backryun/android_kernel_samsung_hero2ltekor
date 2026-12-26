@@ -280,7 +280,8 @@ static int request_send(u32 command, const struct mc_uuid_t *uuid, bool is_gp,
 		break;
 	case READY:
 		/* No data to come, likely an error */
-		ret = -g_request.response.error_no;
+		ret = g_request.response.error_no > MAX_ERRNO ?
+			-EPROTO : -g_request.response.error_no;
 		break;
 	case RESPONSE_SENT:
 	case DATA_SENT:
@@ -387,7 +388,7 @@ static int admin_get_root_container(void *address)
 	if (g_request.response.length >= MAX_SO_CONT_SIZE) {
 		request_cancel();
 		mc_dev_err("response length exceeds maximum\n");
-		ret = EREMOTEIO;
+		ret = -EREMOTEIO;
 		goto end;
 	}
 
@@ -417,7 +418,7 @@ static int admin_get_sp_container(void *address, u32 spid)
 	if (g_request.response.length >= MAX_SO_CONT_SIZE) {
 		request_cancel();
 		mc_dev_err("response length exceeds maximum\n");
-		ret = EREMOTEIO;
+		ret = -EREMOTEIO;
 		goto end;
 	}
 
@@ -448,7 +449,7 @@ static int admin_get_trustlet_container(void *address,
 	if (g_request.response.length >= MAX_SO_CONT_SIZE) {
 		request_cancel();
 		mc_dev_err("response length exceeds maximum\n");
-		ret = EREMOTEIO;
+		ret = -EREMOTEIO;
 		goto end;
 	}
 
@@ -476,6 +477,14 @@ static struct tee_object *admin_get_trustlet(const struct mc_uuid_t *uuid,
 	ret = request_send(MC_DRV_GET_TRUSTLET, uuid, is_gp, 0);
 	if (ret)
 		goto end;
+
+	/* The header is read later, so there has to be one */
+	if (g_request.response.length < sizeof(struct mclf_header_v2)) {
+		request_cancel();
+		mc_dev_err("trustlet of %u bytes\n", g_request.response.length);
+		ret = -EPROTO;
+		goto end;
+	}
 
 	/* Allocate memory */
 	is_sp_tl = g_request.response.service_type == SERVICE_TYPE_SP_TRUSTLET;
@@ -803,8 +812,15 @@ static ssize_t admin_write(struct file *file, const char __user *user,
 
 		goto end;
 	} else if (server_state_is(RESPONSE_SENT)) {
-		/* Server is waiting */
-		server_state_change(DATA_SENT);
+		bool cancelled;
+
+		/* Server is waiting, if the client still wants the data */
+		mutex_lock(&g_request.states_mutex);
+		cancelled = g_request.client_state == IDLE;
+		g_request.server_state = cancelled ? READY : DATA_SENT;
+		mutex_unlock(&g_request.states_mutex);
+		if (cancelled)
+			return len;
 
 		/* Get data */
 		ret = wait_for_completion_interruptible(
