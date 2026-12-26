@@ -191,8 +191,14 @@ static inline void mark_mcp_dead(void)
 	mcp_ctx.mcp_dead = true;
 	complete(&mcp_ctx.complete);
 	/* Signal all potential waiters that SWd is going away */
-	list_for_each_entry(session, &mcp_ctx.sessions, list)
+	mutex_lock(&mcp_ctx.sessions_lock);
+	list_for_each_entry(session, &mcp_ctx.sessions, list) {
 		complete(&session->completion);
+		/* The exit code that session_close() waits for will not come */
+		if (session->state == MCP_SESSION_CLOSING_GP)
+			schedule_work(&session->close_work);
+	}
+	mutex_unlock(&mcp_ctx.sessions_lock);
 }
 
 static inline int mcp_set_sleep_mode_rq(u16 sleep_req)
