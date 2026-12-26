@@ -351,7 +351,7 @@ int mcp_session_waitnotif(struct mcp_session *session, s32 timeout,
 			goto end;
 	} else {
 		ret = wait_for_completion_interruptible_timeout(
-			&session->completion, timeout * HZ / 1000);
+			&session->completion, msecs_to_jiffies(timeout));
 		if (ret < 0)
 			/* Interrupted */
 			goto end;
