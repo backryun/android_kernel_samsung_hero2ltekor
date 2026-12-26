@@ -492,8 +492,10 @@ static struct tee_object *admin_get_trustlet(const struct mc_uuid_t *uuid,
 
 end:
 	channel_unlock();
-	if (ret)
+	if (ret) {
+		vfree(obj);
 		return ERR_PTR(ret);
+	}
 
 	return obj;
 }
@@ -736,12 +738,16 @@ static inline int load_check(struct mc_admin_load_info *info)
 		return PTR_ERR(obj);
 
 	mmu = tee_mmu_create(false, obj->data, obj->length);
-	if (IS_ERR(mmu))
-		return PTR_ERR(mmu);
+	if (IS_ERR(mmu)) {
+		ret = PTR_ERR(mmu);
+		goto end;
+	}
 
 	tee_mmu_buffer(mmu, &map);
 	ret = mcp_load_check(obj, &map);
 	tee_mmu_delete(mmu);
+end:
+	vfree(obj);
 	return ret;
 }
 
