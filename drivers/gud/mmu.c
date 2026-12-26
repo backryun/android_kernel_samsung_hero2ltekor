@@ -165,7 +165,8 @@ static int map_buffer(bool user, const void *data,
 	/* Check that we have enough space to map data */
 	mmu_table->length = length;
 	mmu_table->offset = (u32)((uintptr_t)data & ~PAGE_MASK);
-	total_pages_nr = PAGE_ALIGN(mmu_table->offset + length) / PAGE_SIZE;
+	total_pages_nr = PAGE_ALIGN((unsigned long)mmu_table->offset + length) /
+			 PAGE_SIZE;
 	if (g_ctx.f_mem_ext)
 		l1_entries_max = L1_ENTRIES_MAX;
 	else
