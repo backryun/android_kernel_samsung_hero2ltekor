@@ -425,8 +425,10 @@ static int brcmf_pno_config_sched_scans(struct brcmf_if *ifp)
 		goto free_gscan;
 
 	err = brcmf_pno_channel_config(ifp, &pno_cfg);
-	if (err < 0)
+	if (err < 0) {
+		bphy_err(drvr, "pfn_cfg failed, err=%d\n", err);
 		goto clean;
+	}
 
 	gscan_cfg->version = cpu_to_le16(BRCMF_GSCAN_CFG_VERSION);
 	gscan_cfg->retry_threshold = GSCAN_RETRY_THRESHOLD;
@@ -437,10 +439,15 @@ static int brcmf_pno_config_sched_scans(struct brcmf_if *ifp)
 	memcpy(gscan_cfg->bucket, buckets,
 	       array_size(n_buckets, sizeof(*buckets)));
 
+	/*
+	 * This tells the firmware which channels belong to which request. Not
+	 * every firmware knows it, and a single request does without.
+	 */
 	err = brcmf_fil_iovar_data_set(ifp, "pfn_gscan_cfg", gscan_cfg, gsz);
-
-	if (err < 0)
+	if (err < 0 && n_buckets > 1) {
+		bphy_err(drvr, "pfn_gscan_cfg failed, err=%d\n", err);
 		goto clean;
+	}
 
 	/* configure random mac */
 	err = brcmf_pno_set_random(ifp, pi);
@@ -453,6 +460,8 @@ static int brcmf_pno_config_sched_scans(struct brcmf_if *ifp)
 
 	/* Enable the PNO */
 	err = brcmf_fil_iovar_int_set(ifp, "pfn", 1);
+	if (err < 0)
+		bphy_err(drvr, "pfn failed, err=%d\n", err);
 
 clean:
 	if (err < 0)
