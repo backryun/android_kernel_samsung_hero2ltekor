@@ -391,11 +391,8 @@ struct tee_mmu *tee_mmu_create(bool user, const void *addr,
 	struct tee_mmu *mmu;
 	int ret;
 
-	/* Check input arguments */
-	if (WARN(!addr, "data address is NULL"))
-		return ERR_PTR(-EINVAL);
-
-	if (WARN(!length, "data length is 0"))
+	/* Clients and the daemon can ask for this */
+	if (!addr || !length)
 		return ERR_PTR(-EINVAL);
 
 	/* Allocate the struct */
