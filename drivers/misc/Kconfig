@@ -602,6 +602,21 @@ config TPS6594_PFSM
 	  This driver can also be built as a module.  If so, the module
 	  will be called tps6594-pfsm.
 
+config VFS7XXX_FINGERPRINT
+	tristate "Synaptics Viper2 fingerprint sensor behind the secure world"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on GPIOLIB && COMMON_CLK
+	help
+	  The fingerprint sensor of the Samsung Galaxy S7 and S7 edge (Synaptics,
+	  once Validity). The secure world talks to it over an SPI bus of its
+	  own; this driver looks after supply, reset, interrupt and clocks and
+	  gives them to Samsung's fingerprint HAL as /dev/vfsspi.
+
+	  It is of no use without the secure world and the HAL. If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called vfs7xxx.
+
 config NSM
 	tristate "Nitro (Enclaves) Security Module support"
 	depends on VIRTIO
