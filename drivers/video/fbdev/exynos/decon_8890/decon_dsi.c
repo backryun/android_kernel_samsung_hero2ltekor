@@ -16,6 +16,7 @@
 #include <linux/of.h>
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
+#include <linux/irq.h>
 #include <linux/platform_device.h>
 #include <linux/sysfs.h>
 
@@ -197,6 +198,10 @@ static irqreturn_t decon_fb_isr_for_eint(int irq, void *dev_id)
 	struct decon_mode_info psr;
 	ktime_t timestamp = ktime_get();
 
+	/* an edge from the time the interrupt was off, delivered now */
+	if (ktime_us_delta(timestamp, READ_ONCE(decon->vsync_info.irq_on)) < 100)
+		return IRQ_HANDLED;
+
 	spin_lock(&decon->slock);
 
 	if (decon->pdata->trig_mode == DECON_SW_TRIG) {
@@ -226,12 +231,17 @@ int decon_config_eint_for_te(struct platform_device *pdev, struct decon_device *
 		return dev_err_probe(dev, ret, "te irq\n");
 	decon->irq = ret;
 
+	/* mask at once: the core shall not replay an edge at enable_irq() */
+	irq_set_status_flags(decon->irq, IRQ_DISABLE_UNLAZY);
 	ret = devm_request_irq(dev, decon->irq, decon_fb_isr_for_eint,
-			       IRQF_TRIGGER_RISING, "decon-te", decon);
+			       IRQF_TRIGGER_RISING | IRQF_NO_AUTOEN,
+			       "decon-te", decon);
 	if (ret)
 		return ret;
 
-	decon->eint_status = 1;
+	/* the software trigger needs every edge, a time stamp only its users */
+	if (decon->pdata->trig_mode == DECON_SW_TRIG)
+		decon_activate_vsync(decon);
 
 	return 0;
 }

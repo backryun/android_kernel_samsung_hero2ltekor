@@ -1012,11 +1012,6 @@ int decon_enable(struct decon_device *decon)
 		decon_reg_update_req_and_unmask(decon->id, &psr);
 	}
 
-	if (!decon->eint_status) {
-		enable_irq(decon->irq);
-		decon->eint_status = 1;
-	}
-
 	decon->state = DECON_STATE_ON;
 
 	decon_reg_set_int(decon->id, &psr, 1);
@@ -1046,11 +1041,6 @@ int decon_disable(struct decon_device *decon)
 
 	decon_to_psr_info(decon, &psr);
 	decon_reg_set_int(decon->id, &psr, 0);
-
-	if ((decon->vsync_info.irq_refcount <= 0) && decon->eint_status) {
-		disable_irq(decon->irq);
-		decon->eint_status = 0;
-	}
 
 	decon_to_psr_info(decon, &psr);
 	decon_reg_stop(decon->id, decon->pdata->out_idx, &psr);
@@ -1121,20 +1111,22 @@ static int decon_blank(int blank_mode, struct fb_info *info)
 }
 
 /* ---------- FB_IOCTL INTERFACE ----------- */
-static void decon_activate_vsync(struct decon_device *decon)
+void decon_activate_vsync(struct decon_device *decon)
 {
 	mutex_lock(&decon->vsync_info.irq_lock);
-	decon->vsync_info.irq_refcount++;
+	if (!decon->vsync_info.irq_refcount++) {
+		WRITE_ONCE(decon->vsync_info.irq_on, ktime_get());
+		enable_irq(decon->irq);
+	}
 	mutex_unlock(&decon->vsync_info.irq_lock);
 }
 
 static void decon_deactivate_vsync(struct decon_device *decon)
 {
-	int new_refcount;
-
 	mutex_lock(&decon->vsync_info.irq_lock);
-	new_refcount = --decon->vsync_info.irq_refcount;
-	WARN_ON(new_refcount < 0);
+	if (!WARN_ON(decon->vsync_info.irq_refcount <= 0) &&
+	    !--decon->vsync_info.irq_refcount)
+		disable_irq(decon->irq);
 	mutex_unlock(&decon->vsync_info.irq_lock);
 }
 
