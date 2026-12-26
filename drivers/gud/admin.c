@@ -233,6 +233,12 @@ static int request_send(u32 command, const struct mc_uuid_t *uuid, bool is_gp,
 		}
 	}
 
+	/*
+	 * The daemon waits for this request, so whatever is still complete was
+	 * meant for an older one and would answer this one too early.
+	 */
+	reinit_completion(&g_request.client_complete);
+	reinit_completion(&g_request.server_complete);
 	memset(&g_request.request, 0, sizeof(g_request.request));
 	memset(&g_request.response, 0, sizeof(g_request.response));
 	g_request.request.request_id = g_request.request_id;
@@ -1017,7 +1023,8 @@ static int admin_open(struct inode *inode, struct file *file)
 		return admin_ctx.last_start_ret;
 	}
 
-	/* Requests from driver to daemon */
+	/* Requests from driver to daemon, but not one for the last daemon */
+	reinit_completion(&g_request.client_complete);
 	server_state_change(READY);
 	mc_dev_info("admin connection open, PID %d\n", admin_ctx.admin_tgid);
 	return 0;
