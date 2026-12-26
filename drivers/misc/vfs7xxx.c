@@ -137,6 +137,7 @@ static int vfs7xxx_clks_on(struct vfs7xxx *vfs)
 	if (ret)
 		return ret;
 
+	dev_info_once(vfs->dev, "SPI clock %lu Hz\n", rate);
 	__pm_stay_awake(vfs->spi_ws);
 	vfs->clks_on = true;
 	return 0;
