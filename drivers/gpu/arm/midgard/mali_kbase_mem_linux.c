@@ -1136,9 +1136,11 @@ static struct kbase_va_region *kbase_mem_from_user_buffer(
 
 unwind_dma_map:
 	while (i--) {
-		dma_unmap_page(kctx->kbdev->dev,
+		/* The GPU has not seen the page: leave the caches alone */
+		dma_unmap_page_attrs(kctx->kbdev->dev,
 				user_buf->dma_addrs[i],
-				PAGE_SIZE, DMA_BIDIRECTIONAL);
+				PAGE_SIZE, DMA_BIDIRECTIONAL,
+				DMA_ATTR_SKIP_CPU_SYNC);
 	}
 fault_mismatch:
 	if (pages) {
