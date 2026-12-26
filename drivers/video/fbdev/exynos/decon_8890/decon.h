@@ -122,6 +122,7 @@ struct decon_vsync {
 	bool			active;
 	int			irq_refcount;
 	struct mutex		irq_lock;
+	ktime_t			irq_on;
 	struct task_struct	*thread;
 };
 
@@ -393,7 +394,6 @@ struct decon_device {
 	int				frame_start_cnt_cur;
 	wait_queue_head_t		wait_frmdone;
 	wait_queue_head_t		wait_vstatus;
-	int				eint_status;
 	struct work_struct		fifo_irq_work;
 	struct workqueue_struct		*fifo_irq_wq;
 	int				fifo_irq_status;
@@ -499,6 +499,7 @@ int decon_f_enable_clocks(struct decon_device *decon);
 void decon_f_set_clocks(struct decon_device *decon);
 int decon_enable(struct decon_device *decon);
 int decon_disable(struct decon_device *decon);
+void decon_activate_vsync(struct decon_device *decon);
 int decon_wait_for_vsync(struct decon_device *decon, u32 timeout);
 void decon_dump(struct decon_device *decon);
 int decon_show_fb(struct decon_device *decon, struct fb_info *info);
