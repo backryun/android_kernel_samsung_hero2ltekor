@@ -18,7 +18,6 @@
 #include <linux/slab.h>		/* gfp_t */
 #include <linux/fs.h>		/* struct inode and struct file */
 #include <linux/mutex.h>
-#include <linux/version.h>
 
 #define MC_VERSION(major, minor) \
 		((((major) & 0x0000ffff) << 16) | ((minor) & 0x0000ffff))
@@ -43,6 +42,8 @@
 /* MobiCore Driver Kernel Module context data. */
 struct mc_device_ctx {
 	struct device		*mcd;
+	/* Interrupt of the secure world: it wants to run */
+	int			irq;
 	/* debugfs root */
 	struct dentry		*debug_dir;
 
@@ -82,9 +83,6 @@ struct kasnprintf_buf {
 	int off;
 };
 
-/* Wait for TEE to start and get status */
-int mc_wait_tee_start(void);
-
 extern __printf(2, 3)
 int kasnprintf(struct kasnprintf_buf *buf, const char *fmt, ...);
 ssize_t debug_generic_read(struct file *file, char __user *user_buf,
@@ -92,12 +90,5 @@ ssize_t debug_generic_read(struct file *file, char __user *user_buf,
 			   int (*function)(struct kasnprintf_buf *buf));
 int debug_generic_open(struct inode *inode, struct file *file);
 int debug_generic_release(struct inode *inode, struct file *file);
-
-#if KERNEL_VERSION(4, 11, 0) > LINUX_VERSION_CODE
-static inline unsigned int kref_read(struct kref *kref)
-{
-	return atomic_read(&kref->refcount);
-}
-#endif
 
 #endif /* _MC_MAIN_H_ */

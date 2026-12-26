@@ -18,7 +18,6 @@
 #include <linux/kthread.h>
 #include <linux/completion.h>
 #include <linux/stringify.h>
-#include <linux/version.h>
 
 #include "public/mc_user.h"
 
@@ -202,6 +201,14 @@ static int tee_scheduler(void *arg)
 	}
 
 	mc_dev_devel("exit, ret is %d\n", ret);
+	/* Stay until mc_scheduler_stop(), it still needs the thread */
+	for (;;) {
+		set_current_state(TASK_IDLE);
+		if (kthread_should_stop())
+			break;
+		schedule();
+	}
+	__set_current_state(TASK_RUNNING);
 	return ret;
 }
 
@@ -213,9 +220,6 @@ int mc_scheduler_start(void)
 		mc_dev_err("tee_scheduler thread creation failed\n");
 		return PTR_ERR(sched_ctx.thread);
 	}
-
-	/* ExySp: set affinity to little */
-	set_cpus_allowed_ptr(sched_ctx.thread, &hmp_slow_cpu_mask);
 
 	mcp_register_scheduler(mc_dev_command);
 	complete(&sched_ctx.idle_complete);
@@ -230,11 +234,10 @@ void mc_scheduler_stop(void)
 	kthread_stop(sched_ctx.thread);
 }
 
-int mc_scheduler_init(void)
+void mc_scheduler_init(void)
 {
 	init_completion(&sched_ctx.idle_complete);
 	init_completion(&sched_ctx.sleep_complete);
 	mutex_init(&sched_ctx.sleep_mutex);
 	mutex_init(&sched_ctx.request_mutex);
-	return 0;
 }

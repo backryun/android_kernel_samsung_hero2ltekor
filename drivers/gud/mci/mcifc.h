@@ -14,8 +14,6 @@
 #ifndef MCIFC_H_
 #define MCIFC_H_
 
-#include "platform.h"
-
 /** @name MobiCore FastCall Defines
  * Defines for the two different FastCall's.
  */
@@ -23,8 +21,6 @@
 
 /* --- global ---- */
 #define MC_FC_INVALID	((u32)0)  /**< Invalid FastCall ID */
-
-#if defined(CONFIG_ARM64) && !defined(MC_ARMV7_FC)
 
 /* These should be handled as 64-bit FCs; now they are more like 32bits... */
 #define MC_FC_STD64_BASE	((u32)0xFF000000)
@@ -34,15 +30,6 @@
 #define MC_FC_INFO	MC_FC_STD64(2)  /**< Info FastCall. */
 #define MC_FC_MEM_TRACE	MC_FC_STD64(10)  /**< Enable SWd tracing via memory */
 #define MC_FC_SWAP_CPU	MC_FC_STD64(54)  /**< Change new active Core */
-
-#else
-
-#define MC_FC_INIT	((u32)(-1))  /**< Initializing FastCall. */
-#define MC_FC_INFO	((u32)(-2))  /**< Info FastCall. */
-#define MC_FC_MEM_TRACE	((u32)(-31))  /**< Enable SWd tracing via memory */
-#define MC_FC_SWAP_CPU	((u32)(0x84000005))  /**< Change new active Core */
-
-#endif
 
 /** @} */
 

@@ -20,50 +20,16 @@
 #include <linux/workqueue.h>
 #include <linux/err.h>
 #include <linux/mm.h>
-#include <crypto/hash.h>
-#include <linux/scatterlist.h>
+#include <crypto/sha1.h>
+#include <linux/file.h>
 #include <linux/fs.h>
-#include <linux/version.h>
-#if KERNEL_VERSION(4, 11, 0) <= LINUX_VERSION_CODE
 #include <linux/sched/clock.h>	/* local_clock */
 #include <linux/sched/task.h>	/* put_task_struct */
-#endif
 
 #include "public/mc_user.h"
 #include "public/mc_admin.h"
 
-#if KERNEL_VERSION(3, 5, 0) <= LINUX_VERSION_CODE
 #include <linux/uidgid.h>
-#else
-#define kuid_t uid_t
-#define kgid_t gid_t
-#define KGIDT_INIT(value) ((kgid_t)value)
-
-static inline uid_t __kuid_val(kuid_t uid)
-{
-	return uid;
-}
-
-static inline gid_t __kgid_val(kgid_t gid)
-{
-	return gid;
-}
-
-static inline bool gid_eq(kgid_t left, kgid_t right)
-{
-	return __kgid_val(left) == __kgid_val(right);
-}
-
-static inline bool gid_gt(kgid_t left, kgid_t right)
-{
-	return __kgid_val(left) > __kgid_val(right);
-}
-
-static inline bool gid_lt(kgid_t left, kgid_t right)
-{
-	return __kgid_val(left) < __kgid_val(right);
-}
-#endif
 #include "main.h"
 #include "admin.h"		/* mc_is_admin_tgid */
 #include "mmu.h"
@@ -71,8 +37,6 @@ static inline bool gid_lt(kgid_t left, kgid_t right)
 #include "client.h"		/* *cbuf* */
 #include "session.h"
 #include "mci/mcimcp.h"		/* WSM_INVALID */
-
-#define SHA1_HASH_SIZE       20
 
 struct wsm {
 	/* Buffer NWd addr (uva or kva, used only for lookup) */
@@ -144,152 +108,49 @@ static void wsm_free(struct tee_session *session, struct wsm *wsm)
 	atomic_dec(&g_ctx.c_wsms);
 }
 
-#if KERNEL_VERSION(4, 6, 0) <= LINUX_VERSION_CODE
 static int hash_path_and_data(struct task_struct *task, u8 *hash,
 			      const void *data, unsigned int data_len)
 {
-	struct mm_struct *mm = task->mm;
-	struct crypto_shash *tfm;
+	struct file *exe_file;
+	struct sha1_ctx ctx;
 	char *buf;
 	char *path;
-	unsigned int path_len;
 	int ret = 0;
 
 	buf = (char *)__get_free_page(GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 
-	down_read(&mm->mmap_sem);
-	if (!mm->exe_file) {
+	exe_file = get_task_exe_file(task);
+	if (!exe_file) {
 		ret = -ENOENT;
 		goto end;
 	}
 
-	path = d_path(&mm->exe_file->f_path, buf, PAGE_SIZE);
+	path = d_path(&exe_file->f_path, buf, PAGE_SIZE);
+	fput(exe_file);
 	if (IS_ERR(path)) {
 		ret = PTR_ERR(path);
 		goto end;
 	}
 
-	mc_dev_devel("process path =");
-	{
-		char *c;
-
-		for (c = path; *c; c++)
-			mc_dev_devel("%c %d", *c, *c);
-	}
-
-	path_len = (unsigned int)strnlen(path, PAGE_SIZE);
-	mc_dev_devel("path_len = %u", path_len);
-	/* Compute hash of path */
-	tfm = crypto_alloc_shash("sha1", 0, 0);
-	if (IS_ERR(tfm)) {
-		ret = PTR_ERR(tfm);
-		mc_dev_err("cannot allocate shash: %d", ret);
-		goto end;
-	}
-
-	{
-		SHASH_DESC_ON_STACK(desc, tfm);
-
-		desc->tfm = tfm;
-		desc->flags = CRYPTO_TFM_REQ_MAY_SLEEP;
-
-		crypto_shash_init(desc);
-		crypto_shash_update(desc, (u8 *)path, path_len);
-		if (data) {
-			mc_dev_devel("hashing additional data");
-			crypto_shash_update(desc, data, data_len);
-		}
-
-		crypto_shash_final(desc, hash);
-		shash_desc_zero(desc);
-	}
-
-	crypto_free_shash(tfm);
+	mc_dev_devel("process path = %s\n", path);
+	sha1_init(&ctx);
+	sha1_update(&ctx, path, strlen(path));
+	if (data)
+		sha1_update(&ctx, data, data_len);
+	sha1_final(&ctx, hash);
 
 end:
-	up_read(&mm->mmap_sem);
 	free_page((unsigned long)buf);
-
 	return ret;
 }
-#else
-static int hash_path_and_data(struct task_struct *task, u8 *hash,
-			      const void *data, unsigned int data_len)
-{
-	struct mm_struct *mm = task->mm;
-	struct hash_desc desc;
-	struct scatterlist sg;
-	char *buf;
-	char *path;
-	unsigned int path_len;
-	int ret = 0;
-
-	buf = (char *)__get_free_page(GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	down_read(&mm->mmap_sem);
-	if (!mm->exe_file) {
-		ret = -ENOENT;
-		goto end;
-	}
-
-	path = d_path(&mm->exe_file->f_path, buf, PAGE_SIZE);
-	if (IS_ERR(path)) {
-		ret = PTR_ERR(path);
-		goto end;
-	}
-
-	mc_dev_devel("process path =\n");
-	{
-		char *c;
-
-		for (c = path; *c; c++)
-			mc_dev_devel("%c %d\n", *c, *c);
-	}
-
-	path_len = (unsigned int)strnlen(path, PAGE_SIZE);
-	mc_dev_devel("path_len = %u\n", path_len);
-	/* Compute hash of path */
-	desc.tfm = crypto_alloc_hash("sha1", 0, CRYPTO_ALG_ASYNC);
-	if (IS_ERR(desc.tfm)) {
-		ret = PTR_ERR(desc.tfm);
-		mc_dev_devel("could not alloc hash = %d\n", ret);
-		goto end;
-	}
-
-	desc.flags = 0;
-	sg_init_one(&sg, path, path_len);
-	crypto_hash_init(&desc);
-	crypto_hash_update(&desc, &sg, path_len);
-	if (data) {
-		mc_dev_devel("current process path: hashing additional data\n");
-		sg_init_one(&sg, data, data_len);
-		crypto_hash_update(&desc, &sg, data_len);
-	}
-
-	crypto_hash_final(&desc, hash);
-	crypto_free_hash(desc.tfm);
-
-end:
-	up_read(&mm->mmap_sem);
-	free_page((unsigned long)buf);
-
-	return ret;
-}
-#endif
-
-#if KERNEL_VERSION(4, 9, 0) <= LINUX_VERSION_CODE
-#define GROUP_AT(gi, i) ((gi)->gid[i])
-#endif
 
 /*
  * groups_search is not EXPORTed so copied from kernel/groups.c
  * a simple bsearch
  */
-int has_group(const struct cred *cred, gid_t id_gid)
+static int has_group(const struct cred *cred, gid_t id_gid)
 {
 	const struct group_info *group_info = cred->group_info;
 	unsigned int left, right;
@@ -306,9 +167,9 @@ int has_group(const struct cred *cred, gid_t id_gid)
 	while (left < right) {
 		unsigned int mid = (left + right) / 2;
 
-		if (gid_gt(gid, GROUP_AT(group_info, mid)))
+		if (gid_gt(gid, group_info->gid[mid]))
 			left = mid + 1;
-		else if (gid_lt(gid, GROUP_AT(group_info, mid)))
+		else if (gid_lt(gid, group_info->gid[mid]))
 			right = mid;
 		else
 			return 1;
@@ -320,11 +181,12 @@ static int check_prepare_identity(const struct mc_identity *identity,
 				  struct identity *mcp_identity)
 {
 	struct mc_identity *mcp_id = (struct mc_identity *)mcp_identity;
-	u8 hash[SHA1_HASH_SIZE];
+	u8 hash[SHA1_DIGEST_SIZE];
 	bool application = false;
 	const void *data;
 	unsigned int data_len;
 	struct task_struct *task;
+	int ret = 0;
 
 	/* Mobicore doesn't support GP client authentication. */
 	if (!g_ctx.f_client_login &&
@@ -350,6 +212,7 @@ static int check_prepare_identity(const struct mc_identity *identity,
 		rcu_read_lock();
 		task = current;
 	}
+	get_task_struct(task);
 
 	/* Copy login type */
 	mcp_identity->login_type = identity->login_type;
@@ -374,7 +237,8 @@ static int check_prepare_identity(const struct mc_identity *identity,
 		if (!has_group(cred, identity->gid)) {
 			rcu_read_unlock();
 			mc_dev_err("group %d not allowed\n", identity->gid);
-			return -EACCES;
+			ret = -EACCES;
+			goto out;
 		}
 
 		mc_dev_devel("group %d found\n", identity->gid);
@@ -405,19 +269,23 @@ static int check_prepare_identity(const struct mc_identity *identity,
 	default:
 		/* Any other login_type value is invalid. */
 		mc_dev_err("Invalid login type %d\n", identity->login_type);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out;
 	}
 
 	if (application) {
 		if (hash_path_and_data(task, hash, data, data_len)) {
 			mc_dev_devel("error in hash calculation\n");
-			return -EAGAIN;
+			ret = -EAGAIN;
+			goto out;
 		}
 
 		memcpy(&mcp_id->login_data, hash, sizeof(mcp_id->login_data));
 	}
 
-	return 0;
+out:
+	put_task_struct(task);
+	return ret;
 }
 
 /*

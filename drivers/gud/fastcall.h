@@ -16,16 +16,6 @@
 #define _TBASE_FASTCALL_H_
 
 /* Use the arch_extension sec pseudo op before switching to secure world */
-#if defined(__GNUC__) && \
-	defined(__GNUC_MINOR__) && \
-	defined(__GNUC_PATCHLEVEL__) && \
-	((__GNUC__ * 10000 + __GNUC_MINOR__ * 100 + __GNUC_PATCHLEVEL__)) \
-	>= 40502
-#ifndef CONFIG_ARM64
-#define MC_ARCH_EXTENSION_SEC
-#endif
-#endif
-
 int mc_fc_init(uintptr_t base_pa, ptrdiff_t off, size_t q_len, size_t buf_len);
 int mc_fc_info(u32 ext_info_id, u32 *state, u32 *ext_info);
 int mc_fc_mem_trace(phys_addr_t buffer, u32 size);

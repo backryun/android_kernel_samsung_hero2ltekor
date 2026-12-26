@@ -12,22 +12,15 @@
  * GNU General Public License for more details.
  */
 
-#include <asm/pgtable.h>
-#include <linux/semaphore.h>
-#include <linux/completion.h>
-#include <linux/mutex.h>
-#include <linux/highmem.h>
+#include <linux/mm.h>
 #include <linux/slab.h>
-#include <linux/kthread.h>
-#include <linux/pagemap.h>
+#include <linux/vmalloc.h>
 #include <linux/device.h>
-#include <linux/version.h>
 
 #include "public/mc_user.h"
 
 #include "mci/mcimcp.h"
 
-#include "platform.h"	/* CONFIG_TRUSTONIC_TEE_LPAE */
 #include "main.h"
 #include "mcp.h"	/* mcp_buffer_map */
 #include "mmu.h"
@@ -69,54 +62,6 @@
  * this must be exactly one page, we can hold up to 512 entries.
  */
 #define L1_ENTRIES_MAX	512
-
-#if KERNEL_VERSION(4, 6, 0) > LINUX_VERSION_CODE
-static inline long gup_local(struct mm_struct *mm, uintptr_t start,
-			     unsigned long nr_pages, int write,
-			     struct page **pages)
-{
-	return get_user_pages(NULL, mm, start, nr_pages, write, 0, pages, NULL);
-}
-#elif KERNEL_VERSION(4, 9, 0) > LINUX_VERSION_CODE
-static inline long gup_local(struct mm_struct *mm, uintptr_t start,
-			     unsigned long nr_pages, int write,
-			     struct page **pages)
-{
-	unsigned int flags = 0;
-
-	if (write)
-		flags |= FOLL_WRITE;
-
-	return get_user_pages_remote(NULL, mm, start, nr_pages, write, 0, pages,
-				     NULL);
-}
-#elif KERNEL_VERSION(4, 10, 0) > LINUX_VERSION_CODE
-static inline long gup_local(struct mm_struct *mm, uintptr_t start,
-			     unsigned long nr_pages, int write,
-			     struct page **pages)
-{
-	unsigned int flags = 0;
-
-	if (write)
-		flags |= FOLL_WRITE;
-
-	return get_user_pages_remote(NULL, mm, start, nr_pages, flags, pages,
-				     NULL);
-}
-#else
-static inline long gup_local(struct mm_struct *mm, uintptr_t start,
-			     unsigned long nr_pages, int write,
-			     struct page **pages)
-{
-	unsigned int flags = 0;
-
-	if (write)
-		flags |= FOLL_WRITE;
-
-	return get_user_pages_remote(NULL, mm, start, nr_pages, flags, pages,
-				     NULL, NULL);
-}
-#endif
 
 /*
  * Fake L1 MMU table.
@@ -160,16 +105,12 @@ struct tee_mmu {
  * buffers have the same flags.  This should also be done in SWD side.
  */
 static u64 pte_flags_64 = MMU_BUFFERABLE | MMU_CACHEABLE | MMU_EXT_NG |
-#ifdef CONFIG_SMP
 			  MMU_EXT_SHARED_64 |
-#endif /* CONFIG_SMP */
 			  MMU_EXT_XN | MMU_EXT_AF | MMU_AP_RW_ALL |
 			  MMU_NS | MMU_TYPE_PAGE;
 
 static u32 pte_flags_32 = MMU_BUFFERABLE | MMU_CACHEABLE | MMU_EXT_NG |
-#ifdef CONFIG_SMP
 			  MMU_EXT_SHARED_32 | MMU_EXT_TEX(1) |
-#endif /* CONFIG_SMP */
 			  MMU_EXT_AP1 | MMU_EXT_AP0 |
 			  MMU_TYPE_SMALL | MMU_TYPE_EXT;
 
@@ -208,8 +149,10 @@ static void free_all_pages(struct tee_mmu *mmu_table)
 /*
  * Create a MMU table for a buffer or trustlet.
  */
-static inline int map_buffer(struct task_struct *task, const void *data,
-			     unsigned int length, struct tee_mmu *mmu_table)
+static void unmap_buffer(struct tee_mmu *mmu_table);
+
+static int map_buffer(bool user, const void *data,
+		      unsigned int length, struct tee_mmu *mmu_table)
 {
 	const void      *reader = (const void *)((uintptr_t)data & PAGE_MASK);
 	struct page	**pages;	/* Same as above, conveniently typed */
@@ -303,32 +246,23 @@ static inline int map_buffer(struct task_struct *task, const void *data,
 		}
 
 		/* Get pages */
-		if (task) {
-			long gup_ret;
-			/* ExySp: for page migration */
-			unsigned int foll_flags =
-				FOLL_TOUCH | FOLL_GET | FOLL_WRITE | FOLL_CMA;
+		if (user) {
+			int pinned;
 
-			/* Buffer was allocated in user space */
-			down_read(&task->mm->mmap_sem);
-			gup_ret = __get_user_pages(task, task->mm,
-						 (uintptr_t)reader, pages_nr,
-						 foll_flags, pages, 0, 0);
-			/* ExySp: end */
-			up_read(&task->mm->mmap_sem);
-			if (gup_ret < 0) {
-				ret = gup_ret;
-				mc_dev_err("failed to get user pages @%p: %d",
-					   reader, ret);
-				goto end;
-			}
-
-			/* check if we could lock all pages. */
-			if (gup_ret != pages_nr) {
-				mc_dev_err("get_user_pages() failed, ret: %ld",
-					   gup_ret);
-				release_pages(pages, gup_ret, 0);
-				ret = -ENOMEM;
+			/*
+			 * The secure world writes to the pages as long as the
+			 * session is open, so they must not move.
+			 */
+			pinned = pin_user_pages_fast((uintptr_t)reader,
+						     pages_nr,
+						     FOLL_WRITE | FOLL_LONGTERM,
+						     pages);
+			if (pinned != pages_nr) {
+				mc_dev_err("only %d of %lu user pages\n",
+					   pinned, pages_nr);
+				if (pinned > 0)
+					unpin_user_pages(pages, pinned);
+				ret = pinned < 0 ? pinned : -ENOMEM;
 				goto end;
 			}
 
@@ -382,14 +316,12 @@ static inline int map_buffer(struct task_struct *task, const void *data,
 
 			for (i = 0; i < pages_nr; i++, page_ptr++, pte++) {
 				unsigned long phys = page_to_phys(*page_ptr);
-#if defined CONFIG_ARM64
 				if (phys & 0xffffffff00000000) {
 					mc_dev_err("64-bit pointer: 0x%16lx",
 						   phys);
 					ret = -EFAULT;
 					goto end;
 				}
-#endif
 				*pte = (u32)phys;
 				*pte |= pte_flags_32;
 			}
@@ -398,58 +330,35 @@ static inline int map_buffer(struct task_struct *task, const void *data,
 
 end:
 	if (ret)
-		free_all_pages(mmu_table);
+		unmap_buffer(mmu_table);
 
 	free_page(pages_page);
 	return ret;
 }
 
-static inline void unmap_buffer(struct tee_mmu *mmu_table)
+static void unmap_buffer(struct tee_mmu *mmu_table)
 {
 	size_t t;
+	int i;
 
-	mc_dev_devel("clear MMU table, virt %p", mmu_table);
-	if (!mmu_table->user)
-		goto end;
+	mc_dev_devel("clear MMU table, virt %p\n", mmu_table);
+	/* Release all locked user space pages; unused entries are 0 */
+	for (t = 0; mmu_table->user && t < mmu_table->l2_tables_nr; t++) {
+		union l2_table *l2 = &mmu_table->l2_tables[t];
 
-	/* Release all locked user space pages */
-	for (t = 0; t < (size_t)mmu_table->l2_tables_nr; t++) {
-		u64 *pte64 = mmu_table->l2_tables[t].ptes_64;
-		u32 *pte32 = mmu_table->l2_tables[t].ptes_32;
-		pte_t pte;
-		int i;
+		for (i = 0; l2->page && i < L2_ENTRIES_MAX; i++) {
+			u64 pte = g_ctx.f_lpae ? l2->ptes_64[i] :
+						 l2->ptes_32[i];
+			struct page *page;
 
-		for (i = 0; i < L2_ENTRIES_MAX; i++) {
-#if (KERNEL_VERSION(4, 7, 0) > LINUX_VERSION_CODE) || defined(CONFIG_ARM)
-			{
-				if (g_ctx.f_lpae)
-					pte = *pte64++;
-				else
-					pte = *pte32++;
-			}
-
-			/* Unused entries are 0 */
 			if (!pte)
 				break;
-#else
-			{
-				if (g_ctx.f_lpae)
-					pte.pte = *pte64++;
-				else
-					pte.pte = *pte32++;
-			}
 
-			/* Unused entries are 0 */
-			if (!pte.pte)
-				break;
-#endif
-
-			/* pte_page() cannot return NULL */
-			put_page(pte_page(pte));
+			page = phys_to_page(pte & GENMASK_ULL(47, PAGE_SHIFT));
+			unpin_user_pages_dirty_lock(&page, 1, true);
 		}
 	}
 
-end:
 	free_all_pages(mmu_table);
 }
 
@@ -475,7 +384,7 @@ void tee_mmu_delete(struct tee_mmu *mmu)
  * Allocate MMU table and map buffer into it.
  * That is, create respective table entries.
  */
-struct tee_mmu *tee_mmu_create(struct task_struct *task, const void *addr,
+struct tee_mmu *tee_mmu_create(bool user, const void *addr,
 			       unsigned int length)
 {
 	struct tee_mmu *mmu;
@@ -496,7 +405,7 @@ struct tee_mmu *tee_mmu_create(struct task_struct *task, const void *addr,
 	/* Increment debug counter */
 	atomic_inc(&g_ctx.c_mmus);
 	/* Create the MMU mapping for the data */
-	ret = map_buffer(task, addr, length, mmu);
+	ret = map_buffer(user, addr, length, mmu);
 	if (ret) {
 		kfree(mmu);
 		/* Decrement debug counter */

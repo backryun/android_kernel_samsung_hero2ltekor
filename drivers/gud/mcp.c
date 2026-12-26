@@ -17,19 +17,14 @@
 #include <linux/mutex.h>
 #include <linux/device.h>
 #include <linux/sched.h>
-#include <linux/kthread.h>
 #include <linux/completion.h>
 #include <linux/circ_buf.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/debugfs.h>
-#include <linux/of_irq.h>
 #include <linux/freezer.h>
 #include <asm/barrier.h>
-#include <linux/version.h>
-#if KERNEL_VERSION(4, 11, 0) <= LINUX_VERSION_CODE
 #include <linux/sched/clock.h>	/* local_clock */
-#endif
 
 #include "public/mc_user.h"
 #include "public/mc_admin.h"
@@ -39,7 +34,6 @@
 #include "mci/mcinq.h"		/* SID_MCP */
 #include "mci/mcitime.h"	/* struct mcp_time */
 
-#include "platform.h"		/* IRQ number */
 #include "main.h"
 #include "fastcall.h"
 #include "logging.h"
@@ -102,11 +96,8 @@ static struct mcp_context {
 	struct mutex queue_lock;	/* Lock for MCP messages */
 	struct mcp_buffer *mcp_buffer;
 	struct completion complete;
-	struct task_struct *irq_bh_thread;
-	struct completion irq_bh_complete;
-	bool irq_bh_active;
 	bool mcp_dead;
-	int irq;
+	bool shared;			/* The secure world has our buffer */
 	int (*scheduler_cb)(enum mcp_scheduler_commands);
 	void (*crashhandler_cb)(void);
 	/* MobiCore MCI information */
@@ -393,7 +384,7 @@ end:
 
 	mutex_unlock(&session->notif_wait_lock);
 	if (ret && ((ret != -ETIME) || !silent_expiry)) {
-		if (ret == -ERESTARTSYS && system_freezing_cnt.counter == 1)
+		if (ret == -ERESTARTSYS && freezing(current))
 			mc_dev_devel("freezing session %x\n", session->id);
 		else
 			mc_dev_info("session %x ec %d ret %d\n",
@@ -503,10 +494,8 @@ static inline int wait_mcp_notification(void)
 	}
 
 	/* TEE halted or dead: dump status and SMC log */
-//	mark_mcp_dead();
+	mark_mcp_dead();
 	mcp_dump_mobicore_status();
-
-	panic("tbase halt");
 
 	return -ETIME;
 }
@@ -956,11 +945,8 @@ static inline void notif_queue_push(u32 session_id)
 	smp_mb();
 
 	hdr->write_cnt++;
-	/*
-	 * Ensure write_cnt is written before new notification
-	 * We want a ARM dsb() / ARM64 dsb(sy) here
-	 */
-	rmb();
+	/* Ensure write_cnt is written before the call that announces it */
+	wmb();
 }
 
 static inline bool mcp_notifications_flush_nolock(void)
@@ -1039,9 +1025,9 @@ int mcp_notify(struct mcp_session *session)
 
 void mcp_update_time(void)
 {
-	struct timespec tm;
+	struct timespec64 tm;
 
-	getnstimeofday(&tm);
+	ktime_get_real_ts64(&tm);
 	mcp_ctx.time->seconds = tm.tv_sec;
 	mcp_ctx.time->nsec = tm.tv_nsec;
 }
@@ -1108,60 +1094,42 @@ static inline void handle_session_notif(u32 session_id, u32 exit_code)
 	}
 }
 
-static int irq_bh_worker(void *arg)
+/*
+ * The secure world has sent notifications, or wants to be scheduled.  This runs
+ * in the thread of the interrupt, because the locks can sleep.
+ */
+static irqreturn_t irq_thread(int intr, void *arg)
 {
 	struct notification_queue *rx = mcp_ctx.nq.rx;
 
-	while (mcp_ctx.irq_bh_active) {
-		wait_for_completion(&mcp_ctx.irq_bh_complete);
+	/* Deal with all pending notifications in one go */
+	while ((rx->hdr.write_cnt - rx->hdr.read_cnt) > 0) {
+		struct notification nf;
 
-		/* Deal with all pending notifications in one go */
-		while ((rx->hdr.write_cnt - rx->hdr.read_cnt) > 0) {
-			struct notification nf;
+		/* Read the notification after the counter that announces it */
+		smp_rmb();
+		nf = rx->notification[rx->hdr.read_cnt % rx->hdr.queue_size];
 
-			nf = rx->notification[
-				rx->hdr.read_cnt % rx->hdr.queue_size];
+		/* Free the slot only after it was read */
+		smp_mb();
+		rx->hdr.read_cnt++;
 
-			/*
-			 * Ensure read_cnt writing happens after buffer read
-			 * We want a ARM dmb() / ARM64 dmb(sy) here
-			 */
-			smp_mb();
-			rx->hdr.read_cnt++;
-			/*
-			 * Ensure read_cnt writing finishes before reader
-			 * We want a ARM dsb() / ARM64 dsb(sy) here
-			 */
-			rmb();
-
-			if (nf.session_id == SID_MCP)
-				handle_mcp_notif(nf.payload);
-			else
-				handle_session_notif(nf.session_id, nf.payload);
-		}
-
-		/*
-		 * Finished processing notifications. It does not matter whether
-		 * there actually were any notification or not.  S-SIQs can also
-		 * be triggered by an SWd driver which was waiting for a FIQ.
-		 * In this case the S-SIQ tells NWd that SWd is no longer idle
-		 * an will need scheduling again.
-		 */
-		if (mcp_ctx.scheduler_cb)
-			mcp_ctx.scheduler_cb(MCP_NSIQ);
+		if (nf.session_id == SID_MCP)
+			handle_mcp_notif(nf.payload);
+		else
+			handle_session_notif(nf.session_id, nf.payload);
 	}
-	return 0;
-}
 
-/*
- * This function represents the interrupt function of the mcDrvModule.
- * It signals by incrementing of an event counter and the start of the read
- * waiting queue, the read function a interrupt has occurred.
- */
-static irqreturn_t irq_handler(int intr, void *arg)
-{
-	/* wake up thread to continue handling this interrupt */
-	complete(&mcp_ctx.irq_bh_complete);
+	/*
+	 * Finished processing notifications. It does not matter whether
+	 * there actually were any notification or not.  S-SIQs can also
+	 * be triggered by an SWd driver which was waiting for a FIQ.
+	 * In this case the S-SIQ tells NWd that SWd is no longer idle
+	 * an will need scheduling again.
+	 */
+	if (mcp_ctx.scheduler_cb)
+		mcp_ctx.scheduler_cb(MCP_NSIQ);
+
 	return IRQ_HANDLED;
 }
 
@@ -1179,21 +1147,8 @@ int mcp_start(void)
 {
 	size_t q_len = ALIGN(2 * (sizeof(struct notification_queue_header) +
 		NQ_NUM_ELEMS * sizeof(struct notification)), 4);
+	unsigned long timeout;
 	int ret;
-
-	/* Make sure we have an interrupt number before going on */
-#if defined(CONFIG_OF)
-	mcp_ctx.irq = irq_of_parse_and_map(g_ctx.mcd->of_node, 0);
-#endif
-#if defined(MC_INTR_SSIQ)
-	if (mcp_ctx.irq <= 0)
-		mcp_ctx.irq = MC_INTR_SSIQ;
-#endif
-
-	if (mcp_ctx.irq <= 0) {
-		mc_dev_err("No IRQ number, aborting\n");
-		return -EINVAL;
-	}
 
 	/* Call the INIT fastcall to setup shared buffers */
 	ret = mc_fc_init(virt_to_phys(mcp_ctx.base),
@@ -1203,11 +1158,9 @@ int mcp_start(void)
 	if (ret)
 		return ret;
 
+	mcp_ctx.shared = true;
+
 	/* Set initialization values */
-#if defined(MC_INTR_SSIQ_SWD)
-	mcp_ctx.mcp_buffer->message.init_values.flags |= MC_IV_FLAG_IRQ;
-	mcp_ctx.mcp_buffer->message.init_values.irq = MC_INTR_SSIQ_SWD;
-#endif
 	mcp_ctx.mcp_buffer->message.init_values.flags |= MC_IV_FLAG_TIME;
 	mcp_ctx.mcp_buffer->message.init_values.time_ofs =
 		(u32)((uintptr_t)mcp_ctx.time - (uintptr_t)mcp_ctx.base);
@@ -1218,66 +1171,46 @@ int mcp_start(void)
 	if (ret)
 		return ret;
 
-	/*
-	 * Wait until the TEE state switches to MC_STATUS_INITIALIZED
-	 * It is assumed that it always switches state at some point
-	 */
-	do {
+	/* Give the TEE CPU time until it has set itself up */
+	timeout = jiffies + 10 * HZ;
+	for (;;) {
 		u32 status = 0;
-		u32 timeslot;
+		int i;
 
 		ret = mc_fc_info(MC_EXT_INFO_ID_MCI_VERSION, &status, NULL);
 		if (ret)
 			return ret;
 
-		switch (status) {
-		case MC_STATUS_NOT_INITIALIZED:
-			/* Switch to the TEE to give it more CPU time. */
-			ret = EAGAIN;
-			for (timeslot = 0; timeslot < 10; timeslot++) {
-				int tmp_ret = mc_fc_yield();
-
-				if (tmp_ret)
-					return tmp_ret;
-			}
-
-			/* No need to loop like mad */
-			if (ret == EAGAIN)
-				usleep_range(100, 500);
-
+		if (status == MC_STATUS_INITIALIZED)
 			break;
-		case MC_STATUS_HALT:
-			mcp_dump_mobicore_status();
-			mc_dev_err("halt during init, state 0x%x\n", status);
-			return -ENODEV;
-		case MC_STATUS_INITIALIZED:
-			mc_dev_devel("ready\n");
-			break;
-		default:
-			/* MC_STATUS_BAD_INIT or anything else */
+
+		if (status != MC_STATUS_NOT_INITIALIZED ||
+		    time_after(jiffies, timeout)) {
 			mc_dev_err("MCI init failed, state 0x%x\n", status);
+			mcp_dump_mobicore_status();
 			return -EIO;
 		}
-	} while (ret == EAGAIN);
 
-	/* Set up S-SIQ interrupt handler and its bottom-half */
-	mcp_ctx.irq_bh_active = true;
-	mcp_ctx.irq_bh_thread = kthread_run(irq_bh_worker, NULL, "tee_irq_bh");
-	if (IS_ERR(mcp_ctx.irq_bh_thread)) {
-		mc_dev_err("irq_bh_worker thread creation failed\n");
-		return PTR_ERR(mcp_ctx.irq_bh_thread);
+		for (i = 0; i < 10; i++) {
+			ret = mc_fc_yield();
+			if (ret)
+				return ret;
+		}
+
+		/* No need to loop like mad */
+		usleep_range(100, 500);
 	}
-	return request_irq(mcp_ctx.irq, irq_handler, IRQF_TRIGGER_RISING,
-			   "trustonic", NULL);
+
+	return request_threaded_irq(g_ctx.irq, NULL, irq_thread,
+				    IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+				    "trustonic", &mcp_ctx);
 }
 
 void mcp_stop(void)
 {
 	mcp_close();
 	mcp_ctx.scheduler_cb = NULL;
-	free_irq(mcp_ctx.irq, NULL);
-	mcp_ctx.irq_bh_active = false;
-	kthread_stop(mcp_ctx.irq_bh_thread);
+	free_irq(g_ctx.irq, &mcp_ctx);
 }
 
 int mcp_init(void)
@@ -1288,7 +1221,6 @@ int mcp_init(void)
 	mutex_init(&mcp_ctx.buffer_lock);
 	mutex_init(&mcp_ctx.queue_lock);
 	init_completion(&mcp_ctx.complete);
-	init_completion(&mcp_ctx.irq_bh_complete);
 	/* Setup notification queue mutex */
 	mutex_init(&mcp_ctx.notifications_mutex);
 	INIT_LIST_HEAD(&mcp_ctx.notifications);
@@ -1342,7 +1274,9 @@ void mcp_exit(void)
 	if (mcp_ctx.dump.off)
 		kfree(mcp_ctx.dump.buf);
 
-	free_pages((unsigned long)mcp_ctx.base, mcp_ctx.order);
+	/* The secure world still writes to it */
+	if (!mcp_ctx.shared)
+		free_pages((unsigned long)mcp_ctx.base, mcp_ctx.order);
 }
 
 static const char *state_to_string(enum mcp_session_state state)

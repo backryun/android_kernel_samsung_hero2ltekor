@@ -22,7 +22,7 @@ struct mcp_buffer_map;
  * Allocate MMU table and map buffer into it.
  * That is, create respective table entries.
  */
-struct tee_mmu *tee_mmu_create(struct task_struct *task, const void *wsm_buffer,
+struct tee_mmu *tee_mmu_create(bool user, const void *wsm_buffer,
 			       unsigned int wsm_len);
 
 /*

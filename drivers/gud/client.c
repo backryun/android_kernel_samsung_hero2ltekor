@@ -18,11 +18,8 @@
 #include <linux/sched.h>
 #include <linux/err.h>
 #include <linux/sched.h>	/* struct task_struct */
-#include <linux/version.h>
-#if KERNEL_VERSION(4, 11, 0) <= LINUX_VERSION_CODE
 #include <linux/sched/mm.h>	/* get_task_mm */
 #include <linux/sched/task.h>	/* put_task_struct */
-#endif
 #include <net/sock.h>		/* sockfd_lookup */
 #include <linux/file.h>		/* fput */
 
@@ -124,7 +121,7 @@ static int cbuf_map(struct vm_area_struct *vmarea, uintptr_t addr, u32 len,
 		return -EINVAL;
 	}
 
-	vmarea->vm_flags |= VM_IO;
+	vm_flags_set(vmarea, VM_IO);
 	ret = remap_pfn_range(vmarea, vmarea->vm_start,
 			      page_to_pfn(virt_to_page(addr)),
 			      vmarea->vm_end - vmarea->vm_start,
@@ -428,7 +425,7 @@ int client_add_session(struct tee_client *client, const struct tee_object *obj,
 		return PTR_ERR(session);
 
 	/* Create blob L2 table (blob is allocated by driver, so task=NULL) */
-	obj_mmu = tee_mmu_create(NULL, obj->data, obj->length);
+	obj_mmu = tee_mmu_create(false, obj->data, obj->length);
 	if (IS_ERR(obj_mmu)) {
 		ret = PTR_ERR(obj_mmu);
 		goto err;
@@ -660,7 +657,7 @@ int client_cbuf_create(struct tee_client *client, u32 len, uintptr_t *addr,
 		return -EINVAL;
 
 	order = get_order(len);
-	if (order > MAX_ORDER) {
+	if (order > MAX_PAGE_ORDER) {
 		mc_dev_err("Buffer size too large\n");
 		return -ENOMEM;
 	}
@@ -784,8 +781,8 @@ struct tee_mmu *client_mmu_create(struct tee_client *client, uintptr_t va,
 {
 	/* Check if buffer is contained in a cbuf */
 	struct cbuf *cbuf = cbuf_get_by_addr(client, va);
-	struct task_struct *task = NULL;
 	struct tee_mmu *mmu;
+	bool user = false;
 
 	*cbuf_p = cbuf;
 	if (cbuf) {
@@ -805,12 +802,12 @@ struct tee_mmu *client_mmu_create(struct tee_client *client, uintptr_t va,
 			return ERR_PTR(-EINVAL);
 		}
 	} else if (!client_is_kernel(client)) {
-		/* Provide task if buffer was allocated in user space */
-		task = current;
+		/* Buffer was allocated in user space */
+		user = true;
 	}
 
 	/* Build MMU table for buffer */
-	mmu = tee_mmu_create(task, (void *)va, len);
+	mmu = tee_mmu_create(user, (void *)va, len);
 	if (IS_ERR_OR_NULL(mmu) && cbuf)
 		cbuf_put(cbuf);
 

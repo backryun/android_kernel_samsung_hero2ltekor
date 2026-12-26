@@ -1,32 +1,7 @@
-#
-# Makefile for the <t-base core driver
-#
-
-GUD_ROOT_FOLDER := drivers/gud/gud-exynos8890
-
-# add our modules to kernel.
+# SPDX-License-Identifier: GPL-2.0-only
 obj-$(CONFIG_TRUSTONIC_TEE) += mcDrvModule.o
 
-mcDrvModule-y := \
-	admin.o \
-	client.o \
-	clientlib.o \
-	clock.o \
-	fastcall.o \
-	logging.o \
-	main.o \
-	mcp.o \
-	mmu.o \
-	pm.o \
-	scheduler.o \
-	session.o \
-	user.o
-
-# Release mode by default
-ccflags-y += -DNDEBUG
-ccflags-y += -Wno-declaration-after-statement
+mcDrvModule-y := admin.o client.o fastcall.o logging.o main.o mcp.o mmu.o \
+		 scheduler.o session.o user.o
 
 ccflags-$(CONFIG_TRUSTONIC_TEE_DEBUG) += -DDEBUG
-
-# MobiCore Driver includes
-ccflags-y += -I$(GUD_ROOT_FOLDER)/MobiCoreDriver

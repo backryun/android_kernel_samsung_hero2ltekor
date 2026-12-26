@@ -12,7 +12,7 @@
  * GNU General Public License for more details.
  */
 
-#include <asm/uaccess.h>
+#include <linux/uaccess.h>
 #include <linux/cdev.h>
 #include <linux/device.h>
 #include <linux/export.h>
@@ -82,24 +82,6 @@ static int user_release(struct inode *inode, struct file *file)
 }
 
 /*
- * Check r/w access to referenced memory
- */
-static inline int ioctl_check_pointer(unsigned int cmd, int __user *uarg)
-{
-	int err = 0;
-
-	if (_IOC_DIR(cmd) & _IOC_READ)
-		err = !access_ok(VERIFY_WRITE, uarg, _IOC_SIZE(cmd));
-	else if (_IOC_DIR(cmd) & _IOC_WRITE)
-		err = !access_ok(VERIFY_READ, uarg, _IOC_SIZE(cmd));
-
-	if (err)
-		return -EFAULT;
-
-	return 0;
-}
-
-/*
  * Callback for system ioctl()
  * Implement most of ClientLib API functions
  * @file	pointer to file
@@ -118,9 +100,6 @@ static long user_ioctl(struct file *file, unsigned int id, unsigned long arg)
 
 	if (WARN(!client, "No client data available"))
 		return -EPROTO;
-
-	if (ioctl_check_pointer(id, uarg))
-		return -EFAULT;
 
 	switch (id) {
 	case MC_IO_HAS_SESSIONS:

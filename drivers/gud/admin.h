@@ -19,9 +19,7 @@ struct cdev;
 struct mc_uuid_t;
 struct tee_object;
 
-int mc_admin_init(struct cdev *cdev, int (*tee_start_cb)(void),
-		  void (*tee_stop_cb)(void));
-void mc_admin_exit(void);
+int mc_admin_init(struct cdev *cdev, int (*tee_start_cb)(void));
 bool mc_is_admin_tgid(pid_t tgid);
 
 struct tee_object *tee_object_select(const struct mc_uuid_t *uuid);

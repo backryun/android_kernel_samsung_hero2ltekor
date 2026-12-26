@@ -15,8 +15,7 @@
 #ifndef __MC_SCHEDULER_H__
 #define __MC_SCHEDULER_H__
 
-int mc_scheduler_init(void);
-static inline void mc_scheduler_exit(void) {}
+void mc_scheduler_init(void);
 int mc_scheduler_start(void);
 void mc_scheduler_stop(void);
 int mc_scheduler_suspend(void);

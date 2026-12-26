@@ -42,7 +42,6 @@ static struct admin_ctx {
 	struct mutex admin_tgid_mutex;	/* Lock for admin_tgid below */
 	pid_t admin_tgid;
 	int (*tee_start_cb)(void);
-	void (*tee_stop_cb)(void);
 	int last_start_ret;
 } admin_ctx;
 
@@ -696,7 +695,7 @@ static inline int load_token(struct mc_admin_load_info *token)
 	struct mcp_buffer_map map;
 	int ret;
 
-	mmu = tee_mmu_create(current, (void *)(uintptr_t)token->address,
+	mmu = tee_mmu_create(true, (void *)(uintptr_t)token->address,
 			     token->length);
 	if (IS_ERR(mmu))
 		return PTR_ERR(mmu);
@@ -718,7 +717,7 @@ static inline int load_check(struct mc_admin_load_info *info)
 	if (IS_ERR(obj))
 		return PTR_ERR(obj);
 
-	mmu = tee_mmu_create(NULL, obj->data, obj->length);
+	mmu = tee_mmu_create(false, obj->data, obj->length);
 	if (IS_ERR(mmu))
 		return PTR_ERR(mmu);
 
@@ -1046,8 +1045,7 @@ bool mc_is_admin_tgid(pid_t tgid)
 	return match;
 }
 
-int mc_admin_init(struct cdev *cdev, int (*tee_start_cb)(void),
-		  void (*tee_stop_cb)(void))
+int mc_admin_init(struct cdev *cdev, int (*tee_start_cb)(void))
 {
 	mutex_init(&admin_ctx.admin_tgid_mutex);
 	/* Requests from driver to daemon */
@@ -1060,13 +1058,6 @@ int mc_admin_init(struct cdev *cdev, int (*tee_start_cb)(void),
 	cdev_init(cdev, &mc_admin_fops);
 	/* Register the call back for starting the secure world */
 	admin_ctx.tee_start_cb = tee_start_cb;
-	admin_ctx.tee_stop_cb = tee_stop_cb;
 	admin_ctx.last_start_ret = 1;
 	return 0;
-}
-
-void mc_admin_exit(void)
-{
-	if (!admin_ctx.last_start_ret)
-		admin_ctx.tee_stop_cb();
 }
