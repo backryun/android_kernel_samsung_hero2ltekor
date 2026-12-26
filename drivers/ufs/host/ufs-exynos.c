@@ -464,6 +464,8 @@ static int exynos7_ufs_post_pwr_change(struct exynos_ufs *ufs,
 /* bytes per PRDT entry with FMP_DESC_ON: Samsung's ufshcd_sg_entry with FMP */
 #define EXYNOS8890_FMP_SG_ENTRY_SIZE	128
 
+static void exynos_ufs_fmp_advertise(struct ufs_hba *hba);
+
 /* base of the UFS protector, the "UFS_FMP" argument of the calls */
 static unsigned long exynos8890_ufs_ufsp_base(struct exynos_ufs *ufs)
 {
@@ -478,12 +480,17 @@ static unsigned long exynos8890_ufs_ufsp_base(struct exynos_ufs *ufs)
 /*
  * Samsung's exynos_ufs_config_smu(), with the arguments of the stock kernel
  * (built with FMP): FMP_DESC_ON and FMP_SMU_ON.  The host then takes PRDT
- * entries of 128 bytes; the fields after the standard four words carry keys
- * and stay zero here, which means no inline encryption.
+ * entries of 128 bytes; the fields after the standard four words carry keys,
+ * and mode bits of zero mean no inline encryption.
  *
  * Asking for plain 16 byte entries (FMP_DESC_OFF) does not work on this
  * phone: single-entry transfers were fine, the first large read made the
  * host write over unrelated memory (round 16).
+ *
+ * exynos_ufs_fmp_fill_prdt() fills the key fields for requests that ask for
+ * inline encryption.  Samsung's self test of the hardware with the AES-XTS
+ * test vectors (fmp_ufs_fips.c of the 3.18 kernel) puts key, tweak key, IV,
+ * mode and key length at the same places.
  */
 static void exynos8890_ufs_config_smu(struct exynos_ufs *ufs)
 {
@@ -551,6 +558,7 @@ static int exynos8890_ufs_drv_init(struct exynos_ufs *ufs)
 
 	/* before the core allocates the command descriptors */
 	ufshcd_set_sg_entry_size(ufs->hba, EXYNOS8890_FMP_SG_ENTRY_SIZE);
+	exynos_ufs_fmp_advertise(ufs->hba);
 
 	return 0;
 }
@@ -1587,11 +1595,38 @@ struct fmp_sg_entry {
 #define SMU_INIT			0
 #define CFG_DESCTYPE_3			3
 
-static void exynos_ufs_fmp_init(struct ufs_hba *hba, struct exynos_ufs *ufs)
+/* The host takes the larger PRDT entries: offer inline encryption */
+static void exynos_ufs_fmp_advertise(struct ufs_hba *hba)
 {
 	struct blk_crypto_profile *profile = &hba->crypto_profile;
-	struct arm_smccc_res res;
 	int err;
+
+	/* Advertise crypto capabilities to the block layer. */
+	err = devm_blk_crypto_profile_init(hba->dev, profile, 0);
+	if (err) {
+		/* Only ENOMEM should be possible here. */
+		dev_err(hba->dev, "Failed to initialize crypto profile: %d\n",
+			err);
+		return;
+	}
+	profile->max_dun_bytes_supported = AES_BLOCK_SIZE;
+	profile->key_types_supported = BLK_CRYPTO_KEY_TYPE_RAW;
+	profile->dev = hba->dev;
+	profile->modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS] =
+		DATA_UNIT_SIZE;
+
+	/* Advertise crypto support to ufshcd-core. */
+	hba->caps |= UFSHCD_CAP_CRYPTO;
+
+	/* Advertise crypto quirks to ufshcd-core. */
+	hba->quirks |= UFSHCD_QUIRK_CUSTOM_CRYPTO_PROFILE |
+		       UFSHCD_QUIRK_BROKEN_CRYPTO_ENABLE |
+		       UFSHCD_QUIRK_KEYS_IN_PRDT;
+}
+
+static void exynos_ufs_fmp_init(struct ufs_hba *hba, struct exynos_ufs *ufs)
+{
+	struct arm_smccc_res res;
 
 	/*
 	 * Check for the standard crypto support bit, since it's available even
@@ -1644,35 +1679,17 @@ static void exynos_ufs_fmp_init(struct ufs_hba *hba, struct exynos_ufs *ufs)
 		return;
 	}
 
-	/* Advertise crypto capabilities to the block layer. */
-	err = devm_blk_crypto_profile_init(hba->dev, profile, 0);
-	if (err) {
-		/* Only ENOMEM should be possible here. */
-		dev_err(hba->dev, "Failed to initialize crypto profile: %d\n",
-			err);
-		return;
-	}
-	profile->max_dun_bytes_supported = AES_BLOCK_SIZE;
-	profile->key_types_supported = BLK_CRYPTO_KEY_TYPE_RAW;
-	profile->dev = hba->dev;
-	profile->modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS] =
-		DATA_UNIT_SIZE;
-
-	/* Advertise crypto support to ufshcd-core. */
-	hba->caps |= UFSHCD_CAP_CRYPTO;
-
-	/* Advertise crypto quirks to ufshcd-core. */
-	hba->quirks |= UFSHCD_QUIRK_CUSTOM_CRYPTO_PROFILE |
-		       UFSHCD_QUIRK_BROKEN_CRYPTO_ENABLE |
-		       UFSHCD_QUIRK_KEYS_IN_PRDT;
-
+	exynos_ufs_fmp_advertise(hba);
 }
 
 static void exynos_ufs_fmp_resume(struct ufs_hba *hba)
 {
+	struct exynos_ufs *ufs = ufshcd_get_variant(hba);
 	struct arm_smccc_res res;
 
-	if (!(hba->caps & UFSHCD_CAP_CRYPTO))
+	/* these calls belong to exynos_ufs_fmp_init() */
+	if (!(hba->caps & UFSHCD_CAP_CRYPTO) ||
+	    !(ufs->opts & EXYNOS_UFS_OPT_UFSPR_SECURE))
 		return;
 
 	arm_smccc_smc(SMC_CMD_FMP_SECURITY, 0, SMU_EMBEDDED, CFG_DESCTYPE_3,
@@ -1745,6 +1762,10 @@ static int exynos_ufs_fmp_fill_prdt(struct ufs_hba *hba,
 }
 
 #else /* CONFIG_SCSI_UFS_CRYPTO */
+
+static void exynos_ufs_fmp_advertise(struct ufs_hba *hba)
+{
+}
 
 static void exynos_ufs_fmp_init(struct ufs_hba *hba, struct exynos_ufs *ufs)
 {
