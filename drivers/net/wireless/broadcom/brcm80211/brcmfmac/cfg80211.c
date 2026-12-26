@@ -8,6 +8,7 @@
 #include <linux/kernel.h>
 #include <linux/etherdevice.h>
 #include <linux/module.h>
+#include <linux/pm_wakeup.h>
 #include <linux/vmalloc.h>
 #include <net/cfg80211.h>
 #include <net/netlink.h>
@@ -3902,6 +3903,8 @@ brcmf_notify_sched_scan_results(struct brcmf_if *ifp,
 		goto out_err;
 	}
 
+	pm_wakeup_event(drvr->bus_if->dev, BRCMF_PNO_FOUND_HOLD_MS);
+
 	netinfo_start = brcmf_get_netinfo_array(pfn_result);
 	datalen = e->datalen - ((void *)netinfo_start - (void *)pfn_result);
 	if (datalen < result_count * sizeof(*netinfo)) {
@@ -4238,6 +4241,15 @@ static s32 brcmf_cfg80211_resume(struct wiphy *wiphy)
 	if (cfg->wowl.hostwake)
 		brcmf_hostwake_resume(cfg, ifp);
 
+	/*
+	 * The event that woke the host comes with the answer to the next
+	 * command and not by itself, so give the firmware one.
+	 */
+	if (cfg->wowl.pno) {
+		brcmf_set_mpc(ifp, 1);
+		cfg->wowl.pno = false;
+	}
+
 	if (cfg->wowl.active) {
 		brcmf_report_wowl_wakeind(wiphy, ifp);
 		brcmf_fil_iovar_int_set(ifp, "wowl_clear", 0);
@@ -4370,6 +4382,7 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 
 	if (keep_pno) {
 		brcmf_set_mpc(ifp, 1);
+		cfg->wowl.pno = true;
 		goto exit;
 	}
 

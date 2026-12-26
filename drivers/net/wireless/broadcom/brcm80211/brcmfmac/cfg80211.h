@@ -48,6 +48,9 @@
 #define BRCMF_ESCAN_BUF_SIZE		65000
 #define BRCMF_ESCAN_TIMER_INTERVAL_MS	10000	/* E-Scan timeout */
 
+/* Time to scan for a network that was found and to connect to it */
+#define BRCMF_PNO_FOUND_HOLD_MS		5000
+
 #define WL_ESCAN_ACTION_START		1
 #define WL_ESCAN_ACTION_CONTINUE	2
 #define WL_ESCAN_ACTION_ABORT		3
@@ -318,6 +321,7 @@ struct brcmf_cfg80211_vif_event {
  * @nd_enabled: net detect enabled.
  * @hostwake: suspended associated, without the firmware's wowl commands;
  *	the host wake line wakes the system.
+ * @pno: suspended unassociated, with the scheduled scan running.
  */
 struct brcmf_cfg80211_wowl {
 	bool active;
@@ -328,6 +332,7 @@ struct brcmf_cfg80211_wowl {
 	bool nd_data_completed;
 	bool nd_enabled;
 	bool hostwake;
+	bool pno;
 };
 
 /**
