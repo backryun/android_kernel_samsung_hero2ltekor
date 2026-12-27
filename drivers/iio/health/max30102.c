@@ -328,21 +328,31 @@ static int max30102_buffer_predisable(struct iio_dev *indio_dev)
 				      false);
 }
 
-static inline int max30102_fifo_count(struct max30102_data *data)
+/*
+ * Number of samples in the FIFO.  Reading the status takes the interrupt back.
+ * The pointers come first: a sample that raises the interrupt after them stays
+ * in the FIFO and is counted next time.
+ */
+static int max30102_fifo_count(struct max30102_data *data)
 {
-	unsigned int val;
-	int ret;
+	unsigned int status;
+	u8 ptr[3]; /* write pointer, lost samples, read pointer */
+	int ret, cnt;
 
-	ret = regmap_read(data->regmap, MAX30102_REG_INT_STATUS, &val);
+	ret = regmap_bulk_read(data->regmap, MAX30102_REG_FIFO_WR_PTR, ptr,
+			       sizeof(ptr));
+	if (ret)
+		return ret;
+	ret = regmap_read(data->regmap, MAX30102_REG_INT_STATUS, &status);
 	if (ret)
 		return ret;
 
-	/* the interrupt comes with this many samples, 150 ms before a loss */
-	if (val & MAX30102_REG_INT_STATUS_FIFO_RDY)
-		return MAX30102_REG_FIFO_DATA_ENTRY_COUNT -
-		       MAX30102_REG_FIFO_CONFIG_AFULL;
+	/* they are equal in an empty FIFO and in a full one */
+	cnt = (ptr[0] - ptr[2]) & (MAX30102_REG_FIFO_DATA_ENTRY_COUNT - 1);
+	if (!cnt && (status & MAX30102_REG_INT_STATUS_FIFO_RDY))
+		cnt = MAX30102_REG_FIFO_DATA_ENTRY_COUNT;
 
-	return 0;
+	return cnt;
 }
 
 #define MAX30102_COPY_DATA(i) \
@@ -403,14 +413,14 @@ static irqreturn_t max30102_interrupt_handler(int irq, void *private)
 
 	cnt = max30102_fifo_count(data);
 	if (!cnt)
-		return IRQ_HANDLED;
+		return IRQ_NONE;
 
 	measurements = bitmap_weight(indio_dev->active_scan_mask,
 				     iio_get_masklength(indio_dev));
 
 	mutex_lock(&data->lock);
 
-	while (cnt > 0) {
+	for (; cnt > 0; cnt--) {
 		ret = max30102_read_measurement(data, measurements);
 		if (ret)
 			break;
@@ -420,14 +430,11 @@ static irqreturn_t max30102_interrupt_handler(int irq, void *private)
 			data->dropped = 0;
 		else if (++data->dropped == MAX30102_MAX_DROPPED)
 			max30102_give_up(data, "nobody reads the buffer");
-
-		if (!--cnt)
-			cnt = max30102_fifo_count(data);
 	}
 
 	mutex_unlock(&data->lock);
 
-	/* the line stays low or the FIFO full: no further interrupt */
+	/* the interrupt would come again and again */
 	if (cnt < 0 || ret)
 		max30102_give_up(data, "cannot read the chip");
 
@@ -749,8 +756,7 @@ static int max30102_probe(struct i2c_client *client)
 
 	ret = devm_request_threaded_irq(&client->dev, client->irq,
 					NULL, max30102_interrupt_handler,
-					IRQF_TRIGGER_FALLING | IRQF_ONESHOT |
-					IRQF_NO_AUTOEN,
+					IRQF_ONESHOT | IRQF_NO_AUTOEN,
 					"max30102_irq", indio_dev);
 	if (ret) {
 		dev_err(&client->dev, "request irq (%d) failed\n", client->irq);
