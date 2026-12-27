@@ -371,15 +371,19 @@ int dsim_read_data(struct dsim_device *dsim, u32 data_id,
 			rx_size = (rx_fifo & 0x00ffff00) >> 8;
 			dev_dbg(dsim->dev, "rx fifo : %8x, response : %x, rx_size : %d\n",
 					rx_fifo, rx_fifo & 0xff, rx_size);
-			/* Read data from RX packet payload */
+			/*
+			 * Read the whole payload, keep what fits: after a lost
+			 * packet this can be the answer to an earlier, longer
+			 * read.
+			 */
 			for (i = 0; i < rx_size >> 2; i++) {
 				rx_fifo = dsim_reg_get_rx_fifo(dsim->id);
-				for (j = 0; j < 4; j++)
+				for (j = 0; j < 4 && 4 * i + j < count; j++)
 					buf[(i*4)+j] = (u8)(rx_fifo >> (j * 8)) & 0xff;
 			}
 			if (rx_size % 4) {
 				rx_fifo = dsim_reg_get_rx_fifo(dsim->id);
-				for (j = 0; j < rx_size % 4; j++)
+				for (j = 0; j < rx_size % 4 && 4 * i + j < count; j++)
 					buf[4 * i + j] =
 						(u8)(rx_fifo >> (j * 8)) & 0xff;
 			}
