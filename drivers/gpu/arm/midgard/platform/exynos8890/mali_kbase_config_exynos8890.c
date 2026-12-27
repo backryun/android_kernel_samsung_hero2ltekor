@@ -35,6 +35,7 @@
 #include <linux/reboot.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/soc/samsung/exynos8890-busfreq.h>
 #include <linux/soc/samsung/exynos8890-ect.h>
 #include <linux/suspend.h>
 #include <linux/thermal.h>
@@ -231,6 +232,7 @@ static int exynos8890_dvfs_target(struct device *dev, unsigned long *freq,
 	dev_pm_opp_put(opp);
 
 	*freq = g3d8890_set_rate(&gpu->g3d, *freq)->hz;
+	exynos8890_busfreq_gpu_clock(gpu->g3d.cur->mhz);
 	return 0;
 }
 
@@ -327,6 +329,7 @@ static void exynos8890_idle_set_ready(struct exynos8890_gpu *gpu, bool ready)
 
 static void exynos8890_idle_set_off(struct exynos8890_gpu *gpu, bool off)
 {
+	exynos8890_busfreq_gpu_power(!off);
 	mutex_lock(&gpu->idle_lock);
 	gpu->gpu_off = off;
 	exynos8890_idle_update(gpu);
