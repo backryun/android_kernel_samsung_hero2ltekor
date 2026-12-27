@@ -1025,6 +1025,12 @@
 		samsung,pins = "gpa1-0";
 	};
 
+	hrm_irq: hrm-irq-pins {
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pins = "gpa1-7";
+	};
+
 	sd2_cd: sd2-cd-pins {
 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
@@ -3164,6 +3170,24 @@
 		clocks = <&pmu_system_controller 1>;
 		clk-req-gpios = <&gpa2 7 GPIO_ACTIVE_HIGH>;
 		pinctrl-0 = <&nfc_en &nfc_firm>;
+		pinctrl-names = "default";
+	};
+
+	/*
+	 * Maxim MAX86902 or one of its successors: registers and part number
+	 * of the MAX30102.  The stock device tree says 0x51, Samsung's driver
+	 * talks to 0x57.  LED currents of that driver: red 0, infrared 51 mA.
+	 * The driver switches the supplies on for a measurement and off again.
+	 */
+	heart-rate@57 {
+		compatible = "maxim,max30102";
+		reg = <0x57>;
+		interrupts-extended = <&gpa1 7 IRQ_TYPE_EDGE_FALLING>;
+		vdd-supply = <&max77838_ldo2>;
+		vled-supply = <&max77838_ldo4>;
+		maxim,red-led-current-microamp = <0>;
+		maxim,ir-led-current-microamp = <50800>;
+		pinctrl-0 = <&hrm_irq>;
 		pinctrl-names = "default";
 	};
 };
