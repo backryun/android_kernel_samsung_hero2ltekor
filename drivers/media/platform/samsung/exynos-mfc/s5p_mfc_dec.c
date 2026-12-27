@@ -1294,10 +1294,11 @@ static int vidioc_streamon(struct file *file, void *priv,
 	if (type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		ret = vb2_streamon(&ctx->vq_src, type);
 	} else if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		/* The first picture may start in vb2_streamon() */
+		s5p_mfc_qos_on(ctx);
 		ret = vb2_streamon(&ctx->vq_dst, type);
-
-		if (!ret)
-			s5p_mfc_qos_on(ctx);
+		if (ret)
+			s5p_mfc_qos_off(ctx);
 	} else {
 		mfc_err_ctx("unknown v4l2 buffer type\n");
 	}
@@ -2548,9 +2549,7 @@ int s5p_mfc_init_dec_ctx(struct s5p_mfc_ctx *ctx)
 
 	ctx->framerate = DEC_MAX_FPS;
 	ctx->qos_ratio = 100;
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
 	INIT_LIST_HEAD(&ctx->qos_list);
-#endif
 	INIT_LIST_HEAD(&ctx->ts_list);
 
 	INIT_LIST_HEAD(&dec->dpb_queue);

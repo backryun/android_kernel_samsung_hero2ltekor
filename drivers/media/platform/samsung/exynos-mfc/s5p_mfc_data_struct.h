@@ -24,14 +24,6 @@
 #include <linux/dma-buf.h>
 #include <media/videobuf2-v4l2.h>
 
-/*
- * CONFIG_MFC_USE_BUS_DEVFREQ might be defined in exynos-mfc.h.
- * So pm_qos.h should be checked after exynos-mfc.h
- */
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-#include <linux/pm_qos.h>
-#endif
-
 #include "exynos_mfc_media.h"
 #include "s5p_mfc_nal_q_struct.h"
 
@@ -349,18 +341,8 @@ struct s5p_mfc_dev {
 	struct workqueue_struct *sched_wq;
 	struct work_struct sched_work;
 
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-	struct list_head qos_queue;
-	atomic_t qos_req_cur;
-	atomic_t *qos_req_cnt;
-	struct pm_qos_request qos_req_int;
-	struct pm_qos_request qos_req_mif;
-	struct pm_qos_request qos_req_cluster1;
-	struct pm_qos_request qos_req_cluster0;
+	struct list_head qos_queue;	/* streams that run, under mfc_mutex */
 
-	/* for direct clock control */
-	int min_rate;
-#endif
 	int id;
 	atomic_t clk_ref;
 	int fw_size;
@@ -373,11 +355,7 @@ struct s5p_mfc_dev {
 	atomic_t trace_ref;
 	struct _mfc_trace *mfc_trace;
 
-	int has_enc_ctx;
-
 	bool has_job;
-	int extra_qos;
-	bool is_only_h264_enc;
 
 	nal_queue_handle *nal_q_handle;
 };
@@ -985,10 +963,7 @@ struct s5p_mfc_ctx {
 	int is_dpb_realloc;
 	enum mfc_dec_wait_state wait_state;
 
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-	int qos_req_step;
 	struct list_head qos_list;
-#endif
 	int qos_ratio;
 	int framerate;
 	int last_framerate;

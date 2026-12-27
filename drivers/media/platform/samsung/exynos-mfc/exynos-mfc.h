@@ -16,27 +16,6 @@
 
 #include <linux/platform_device.h>
 
-#if	defined(CONFIG_ARM_EXYNOS8890_BUS_DEVFREQ)
-#define CONFIG_MFC_USE_BUS_DEVFREQ
-#endif
-
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-/*
- * thrd_mb - threshold of total MB(macroblock) count
- * Total MB count can be calculated by
- *	(MB of width) * (MB of height) * fps
- */
-struct s5p_mfc_qos {
-	unsigned int thrd_mb;
-	unsigned int freq_mfc;
-	unsigned int freq_int;
-	unsigned int freq_mif;
-	unsigned int freq_cpu;
-	unsigned int freq_kfc;
-	unsigned int has_enc_table;
-};
-#endif
-
 enum mfc_ip_version {
 	IP_VER_MFC_4P_0,
 	IP_VER_MFC_4P_1,
@@ -59,10 +38,6 @@ struct s5p_mfc_platdata {
 	int ip_ver;
 	int clock_rate;
 	int min_rate;
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-	int num_qos_steps;
-	struct s5p_mfc_qos *qos_table;
-#endif
 };
 
 void s5p_mfc_set_platdata(struct s5p_mfc_platdata *pd);

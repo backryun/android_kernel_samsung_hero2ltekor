@@ -2,7 +2,7 @@
 /*
  * Exynos 8890: what other drivers tell drivers/soc/samsung/exynos8890-busfreq.c
  * about the speed of memory and bus that they need.  It only keeps that in mind
- * unless its parameters "on" and "auto" are Y.
+ * unless its parameters "on" and "automatic" are Y.
  */
 #ifndef __LINUX_SOC_EXYNOS8890_BUSFREQ_H
 #define __LINUX_SOC_EXYNOS8890_BUSFREQ_H
@@ -20,6 +20,12 @@ void exynos8890_busfreq_display_now(unsigned int layers);
 /* Never wait */
 void exynos8890_busfreq_gpu_clock(unsigned int mhz);
 void exynos8890_busfreq_gpu_power(bool on);
+/*
+ * Blocks of 16 x 16 pixels a second for all streams of the video codec, 0: not
+ * known.  Before the codec gets more to do; returns when memory and bus are fast
+ * enough, so it may sleep.  The power domain of the codec must not be locked.
+ */
+void exynos8890_busfreq_codec(unsigned int blocks, bool encodes);
 /* From the CPU driver, which measures it.  May sleep */
 void exynos8890_busfreq_cold(bool cold);
 #else
@@ -36,6 +42,10 @@ static inline void exynos8890_busfreq_gpu_clock(unsigned int mhz)
 }
 
 static inline void exynos8890_busfreq_gpu_power(bool on)
+{
+}
+
+static inline void exynos8890_busfreq_codec(unsigned int blocks, bool encodes)
 {
 }
 
