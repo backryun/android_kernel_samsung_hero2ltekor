@@ -4353,10 +4353,14 @@ static const struct samsung_gate_clock ccore_gate_clks[] __initconst = {
 	GATE(CLK_GOUT_CCORE_PCLK_SYSREG_CCORE, "gout_ccore_pclk_sysreg_ccore",
 	     "mout_ccore_aclk_ccore_132_user", CG_CTRL_VAL_ACLK_CCORE4, 24, 0,
 	     0),
+	/*
+	 * The pins gpa0 to gpa3 take interrupts while nobody uses the block,
+	 * and the pin controller driver switches this off after each access.
+	 */
 	GATE(CLK_GOUT_CCORE_PCLK_GPIO_APBIF_ALIVE,
 	     "gout_ccore_pclk_gpio_apbif_alive",
 	     "mout_ccore_aclk_ccore_132_user", CG_CTRL_VAL_ACLK_CCORE4, 23,
-	     CLK_IGNORE_UNUSED, 0),
+	     CLK_IS_CRITICAL, 0),
 	GATE(CLK_GOUT_CCORE_PCLK_SCI_PPC_WRAPPER,
 	     "gout_ccore_pclk_sci_ppc_wrapper",
 	     "mout_ccore_aclk_ccore_132_user", CG_CTRL_VAL_ACLK_CCORE4, 22, 0,
