@@ -19,8 +19,9 @@
  *    there is no runtime PM;
  *  - GPIOs through descriptors: nothing is driven until the first panel
  *    power sequence;
- *  - not ported: ULPS/LPD, packet-go, partial update, DSU, doze/ALPM,
- *    ESD recovery, the command sysfs file.
+ *  - always-on display: see decon_aod.c;
+ *  - not ported: ULPS/LPD, packet-go, partial update, DSU, ESD recovery,
+ *    the command sysfs file.
 */
 
 #include <linux/module.h>

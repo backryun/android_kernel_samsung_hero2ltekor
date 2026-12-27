@@ -31,9 +31,11 @@
  *    as long as nobody uses S3CFB_WIN_CONFIG, is refreshed on every TE
  *    pulse, so the frame buffer console and plain fbdev clients work.
  *
+ * The always-on display (stock: doze/ALPM) is in decon_aod.c.
+ *
  * Not ported (see also decon.h): LPD/hibernation, window (partial) update,
- * DSU, doze/ALPM, TUI, content protection, write-back, BTS and bus/int
- * frequency locks, ESD detection and recovery, the event log.
+ * DSU, TUI, content protection, write-back, BTS and bus/int frequency
+ * locks, ESD detection and recovery, the event log.
 */
 
 #include <linux/kernel.h>
@@ -799,16 +801,21 @@ static void decon_quiesce(struct decon_device *decon, struct decon_mode_info *ps
  * panel gets brightness and DISPLAY_ON when the first frame is in its
  * memory.
  */
-static void decon_panel_display_on(struct decon_device *decon)
+int decon_panel_display_on(struct decon_device *decon)
 {
 	struct dsim_device *dsim = decon->dsim;
+	int ret;
 
 	if (!decon->req_display_on)
-		return;
+		return 0;
 
 	dsim->req_display_on = true;
-	call_panel_ops(dsim, displayon, dsim);
+	ret = call_panel_ops(dsim, displayon, dsim);
 	decon->req_display_on = false;
+	if (!ret && decon->state == DECON_STATE_ON)
+		decon->aod.failed = false;
+
+	return ret;
 }
 
 /* ---------- FB0 (default window, no WIN_CONFIG user) ----------- */
@@ -921,6 +928,8 @@ int decon_show_fb(struct decon_device *decon, struct fb_info *info)
 		w->vpp_id = 0xF;
 	}
 	win->vpp_id = decon->default_idma;
+	kfree(decon->aod.last);
+	decon->aod.last = NULL;
 	decon_vpp_stop(decon, false);
 	decon_timeline_flush(decon);
 
@@ -937,12 +946,15 @@ int decon_show_fb(struct decon_device *decon, struct fb_info *info)
 }
 
 /* ---------- FB_BLANK INTERFACE ----------- */
+static void decon_show_last(struct decon_device *decon);
+
 /* with output_lock held */
 int __decon_enable(struct decon_device *decon)
 {
 	struct decon_mode_info psr;
 	struct decon_param p;
 	struct fb_info *fbinfo = decon->windows[decon->pdata->default_win]->fbinfo;
+	bool from_aod;
 	int ret = 0;
 
 	decon_dbg("enable decon-%d\n", decon->id);
@@ -964,6 +976,14 @@ int __decon_enable(struct decon_device *decon)
 		decon_warn("decon%d already enabled\n", decon->id);
 		return 0;
 	}
+
+	/*
+	 * Out of the low power mode through power-off, reset and init, the
+	 * way every other screen-on is known to end in a good picture.
+	 */
+	from_aod = decon_in_aod(decon);
+	if (from_aod)
+		__decon_disable(decon);
 
 	if (decon->pdata->psr_mode != DECON_VIDEO_MODE) {
 		if (decon->pinctrl && decon->decon_te_on) {
@@ -1018,6 +1038,8 @@ int __decon_enable(struct decon_device *decon)
 
 	if (decon->fb_refresh)
 		decon_show_fb(decon, fbinfo);
+	else if (from_aod)
+		decon_show_last(decon);
 
 	return 0;
 }
@@ -1033,19 +1055,16 @@ int decon_enable(struct decon_device *decon)
 	return ret;
 }
 
-/* with output_lock held */
-int __decon_disable(struct decon_device *decon)
+/*
+ * DECON and the link off; for DECON_STATE_OFF the panel, too, for
+ * DECON_STATE_DOZE_SUSPEND it goes on showing its memory.
+ * With output_lock held and the frame thread idle.
+ */
+int decon_stop(struct decon_device *decon, enum decon_state state)
 {
 	struct decon_mode_info psr;
 	int ret = 0;
 	unsigned long irq_flags;
-
-	if (decon->state == DECON_STATE_OFF) {
-		decon_info("decon%d already disabled\n", decon->id);
-		return 0;
-	}
-
-	kthread_flush_worker(&decon->update_regs_worker);
 
 	decon_to_psr_info(decon, &psr);
 	decon_reg_set_int(decon->id, &psr, 0);
@@ -1059,11 +1078,14 @@ int __decon_disable(struct decon_device *decon)
 
 	/* Synchronize the decon->state with irq_handler */
 	spin_lock_irqsave(&decon->slock, irq_flags);
-	decon->state = DECON_STATE_OFF;
+	decon->state = state;
 	spin_unlock_irqrestore(&decon->slock, irq_flags);
 
 	/* stop output device: DISPLAY_OFF, SLEEP_IN, DSIM, D-PHY, panel power */
-	ret = dsim_disable(decon->dsim);
+	if (state == DECON_STATE_OFF)
+		ret = dsim_disable(decon->dsim);
+	else
+		dsim_link_down(decon->dsim);
 	if (ret)
 		decon_err("stopping stream failed for dsim\n");
 
@@ -1077,6 +1099,20 @@ int __decon_disable(struct decon_device *decon)
 	}
 
 	return ret;
+}
+
+/* with output_lock held */
+int __decon_disable(struct decon_device *decon)
+{
+	if (decon->state == DECON_STATE_OFF) {
+		decon_info("decon%d already disabled\n", decon->id);
+		return 0;
+	}
+
+	kthread_flush_worker(&decon->update_regs_worker);
+	decon_aod_leave(decon);
+
+	return decon_stop(decon, DECON_STATE_OFF);
 }
 
 int decon_disable(struct decon_device *decon)
@@ -1138,7 +1174,7 @@ void decon_activate_vsync(struct decon_device *decon)
 	mutex_unlock(&decon->vsync_info.irq_lock);
 }
 
-static void decon_deactivate_vsync(struct decon_device *decon)
+void decon_deactivate_vsync(struct decon_device *decon)
 {
 	mutex_lock(&decon->vsync_info.irq_lock);
 	if (!WARN_ON(decon->vsync_info.irq_refcount <= 0) &&
@@ -1533,11 +1569,12 @@ static void __decon_update_clear(struct decon_device *decon, struct decon_reg_da
 static void decon_send_frame(struct decon_device *decon, struct decon_reg_data *regs)
 {
 	struct decon_mode_info psr;
-	int target;
+	int target, done;
 
 	decon_to_psr_info(decon, &psr);
 
 	target = decon->frame_start_cnt_cur + 1;
+	done = decon->frame_done_cnt_cur;
 	__decon_update_regs(decon, regs);
 
 	decon_wait_for_vsync(decon, VSYNC_TIMEOUT_MSEC);
@@ -1555,13 +1592,43 @@ static void decon_send_frame(struct decon_device *decon, struct decon_reg_data *
 
 	if (decon->pdata->trig_mode == DECON_HW_TRIG)
 		decon_reg_set_trigger(decon->id, &psr, DECON_TRIG_DISABLE);
+
+	/* so far the frame has only begun, and the link may go off next */
+	if (decon->state == DECON_STATE_DOZE) {
+		decon->aod.sent = wait_event_interruptible_timeout(decon->wait_frmdone,
+				decon->frame_done_cnt_cur != done,
+				msecs_to_jiffies(100)) > 0;
+		if (!decon->aod.sent && decon->req_display_on) {
+			/* no picture in the panel yet, nothing to light up */
+			decon->req_display_on = false;
+			decon_aod_fail(decon, -ETIMEDOUT);
+		} else if (!decon->aod.sent) {
+			decon->aod.errors++;
+			decon_err("decon: AOD frame did not end\n");
+		}
+	}
+}
+
+/*
+ * After a reset of the panel: the last frame again, for a composer that has
+ * nothing new to draw.  Its buffers are free only when the next one is out.
+ * With output_lock held and the frame thread idle.
+ */
+static void decon_show_last(struct decon_device *decon)
+{
+	if (!decon->aod.last)
+		return;
+
+	decon_check_vpp_used(decon, decon->aod.last);
+	decon_send_frame(decon, decon->aod.last);
+	decon_panel_display_on(decon);
 }
 
 static void decon_update_regs(struct decon_device *decon, struct decon_reg_data *regs)
 {
 	struct decon_dma_buf_data old_dma_bufs[MAX_DECON_WIN][MAX_BUF_PLANE_CNT];
 	int old_plane_cnt[MAX_DECON_WIN];
-	int i, j;
+	int i, j, ret;
 	long err;
 
 	memset(old_dma_bufs, 0, sizeof(old_dma_bufs));
@@ -1596,7 +1663,9 @@ static void decon_update_regs(struct decon_device *decon, struct decon_reg_data 
 	decon_timeline_inc(decon);
 	decon_vpp_stop(decon, false);
 
-	decon_panel_display_on(decon);
+	ret = decon_panel_display_on(decon);
+	if (ret && decon->state == DECON_STATE_DOZE)
+		decon_aod_fail(decon, ret);
 }
 
 static void decon_update_regs_handler(struct kthread_work *work)
@@ -1614,7 +1683,12 @@ static void decon_update_regs_handler(struct kthread_work *work)
 	list_for_each_entry_safe(data, next, &saved_list, list) {
 		decon_update_regs(decon, data);
 		list_del(&data->list);
-		kfree(data);
+		kfree(decon->aod.last);
+		decon->aod.last = NULL;
+		if (decon_aod_on && data->num_of_window)
+			decon->aod.last = data;
+		else
+			kfree(data);
 	}
 }
 
@@ -1658,6 +1732,7 @@ static int decon_set_win_config(struct decon_device *decon,
 	struct decon_reg_data *regs;
 	int fd;
 	int plane_cnt = 0;
+	bool aod_frame;
 
 	fd = get_unused_fd_flags(O_CLOEXEC);
 	if (fd < 0)
@@ -1665,6 +1740,9 @@ static int decon_set_win_config(struct decon_device *decon,
 
 	mutex_lock(&decon->output_lock);
 	decon_find_vpps(decon);
+
+	/* off after an error, and the frame is dropped like any other then */
+	aod_frame = decon_aod_frame_begin(decon);
 
 	if ((decon->state == DECON_STATE_OFF) || (decon->ignore_vsync == true)) {
 		ret = decon_install_release_fence(decon, fd);
@@ -1806,6 +1884,8 @@ static int decon_set_win_config(struct decon_device *decon,
 				&decon->update_regs_work);
 	}
 err:
+	if (aod_frame)
+		decon_aod_frame_end(decon);
 	mutex_unlock(&decon->output_lock);
 	return ret;
 }
@@ -1877,12 +1957,17 @@ static int decon_ioctl(struct fb_info *info, unsigned int cmd,
 			ret = -EFAULT;
 			break;
 		}
+		if (decon_aod_on && (pwr_mode == DECON_POWER_MODE_DOZE ||
+				     pwr_mode == DECON_POWER_MODE_DOZE_SUSPEND)) {
+			decon_aod_power_mode(decon, pwr_mode);
+			break;
+		}
 		/*
-		 * Doze (always-on display) is not ported: the request is
-		 * accepted and nothing changes; the composer's following
-		 * blank/unblank calls decide what the panel does.
+		 * The request is accepted and nothing changes; the
+		 * composer's following blank/unblank calls decide what the
+		 * panel does.
 		 */
-		pr_info_ratelimited("decon: power mode %u requested, doze is not implemented\n",
+		pr_info_ratelimited("decon: power mode %u requested, the always-on display is switched off\n",
 				pwr_mode);
 		break;
 
@@ -1927,7 +2012,7 @@ static int decon_release(struct fb_info *info, int user)
 	if (!decon->fb_refresh) {
 		decon_info("decon: last user closed fb0, back to the frame buffer\n");
 		decon->fb_refresh = true;
-		if (decon->state == DECON_STATE_ON)
+		if (decon_is_on(decon))
 			decon_show_fb(decon, info);
 	}
 	mutex_unlock(&decon->output_lock);
@@ -2477,6 +2562,7 @@ decon_init_done:
 	}
 
 	decon->state = DECON_STATE_INIT;
+	decon_aod_init(decon);
 
 	device_init_wakeup(decon->dev, true);
 	pm_stay_awake(decon->dev);
@@ -2509,6 +2595,7 @@ decon_init_done:
 
 	platform_set_drvdata(pdev, decon);
 	devres_close_group(dev, grp);
+	decon_aod_register(decon);
 
 	decon_info("decon%d registered successfully (%s), fb%d\n", decon->id,
 		   decon->handover ? "taken over from the boot loader" : "cold start",
@@ -2564,7 +2651,7 @@ static void decon_shutdown(struct platform_device *pdev)
 	decon->ignore_vsync = true;
 
 	/* Unused DECON state is DECON_STATE_INIT */
-	if (decon->state == DECON_STATE_ON)
+	if (decon->state == DECON_STATE_ON || decon_in_aod(decon))
 		decon_disable(decon);
 
 	dev_info(decon->dev, "%s -\n", __func__);
@@ -2575,12 +2662,15 @@ static const struct of_device_id decon_device_table[] = {
 	{},
 };
 
+static DEFINE_SIMPLE_DEV_PM_OPS(decon_pm_ops, decon_aod_pm_suspend, NULL);
+
 static struct platform_driver decon_driver = {
 	.probe		= decon_probe,
 	.shutdown	= decon_shutdown,
 	.driver = {
 		.name	= "exynos8890-decon",
 		.of_match_table = decon_device_table,
+		.pm = pm_sleep_ptr(&decon_pm_ops),
 		.suppress_bind_attrs = true,
 	}
 };

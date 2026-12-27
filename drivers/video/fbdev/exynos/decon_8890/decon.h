@@ -15,11 +15,13 @@
 #ifndef ___SAMSUNG_DECON_H__
 #define ___SAMSUNG_DECON_H__
 
+#include <linux/alarmtimer.h>
 #include <linux/fb.h>
 #include <linux/kernel.h>
 #include <linux/spinlock.h>
 #include <linux/interrupt.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 #include <linux/kthread.h>
 #include <linux/delay.h>
 #include <linux/seq_file.h>
@@ -36,6 +38,7 @@
 
 extern struct decon_device *decon_f_drvdata;
 extern int decon_log_level;
+extern bool decon_aod_on;
 
 #define DRIVER_NAME		"decon"
 #define MAX_NAME_SIZE		32
@@ -95,6 +98,8 @@ extern int decon_log_level;
  * DECON_STATE_INIT : running as left by the boot loader, nothing shown by us
  * DECON_STATE_ON : decon/dsim clock on & lcd on
  * DECON_STATE_OFF : decon stopped, dsim and lcd off
+ * DECON_STATE_DOZE : as ON, with the lcd in its low power mode
+ * DECON_STATE_DOZE_SUSPEND : decon and dsim stopped, the lcd shows its memory
  * (the LPD states of the stock driver are not implemented)
  */
 enum decon_state {
@@ -103,7 +108,9 @@ enum decon_state {
 	DECON_STATE_LPD_ENT_REQ,
 	DECON_STATE_LPD_EXIT_REQ,
 	DECON_STATE_LPD,
-	DECON_STATE_OFF
+	DECON_STATE_OFF,
+	DECON_STATE_DOZE,
+	DECON_STATE_DOZE_SUSPEND,
 };
 
 struct exynos_decon_platdata {
@@ -119,6 +126,7 @@ struct exynos_decon_platdata {
 struct decon_vsync {
 	wait_queue_head_t	wait;
 	ktime_t			timestamp;
+	unsigned int		te_count;
 	bool			active;
 	int			irq_refcount;
 	struct mutex		irq_lock;
@@ -342,6 +350,35 @@ struct decon_underrun_stat {
 	unsigned long used_windows;
 };
 
+/*
+ * Always-on display, see decon_aod.c.  Under output_lock, except that the
+ * frame thread writes "last", "sent", "failed" and "errors": whoever holds
+ * output_lock flushes the thread before looking at them.
+ */
+struct decon_aod {
+	struct alarm		alarm;
+	struct work_struct	off_work;
+	struct delayed_work	test_work;
+
+	/* what the composer showed last; the windows still hold its buffers */
+	struct decon_reg_data	*last;
+	/* the frame is in the panel's memory */
+	bool			sent;
+	/* DSI error: screen off, no new try before a normal picture */
+	bool			failed;
+
+	bool			test;
+	unsigned int		test_te;
+	ktime_t			test_time;
+
+	unsigned int		errors;
+	unsigned int		frames;
+	unsigned int		link_ups;
+	unsigned int		link_downs;
+	ktime_t			frame_begin;
+	s64			frame_max_us;
+};
+
 struct vpp_dev;
 
 struct decon_device {
@@ -372,6 +409,7 @@ struct decon_device {
 	spinlock_t			slock;
 	struct decon_vsync		vsync_info;
 	enum decon_state		state;
+	struct decon_aod		aod;
 
 	int				id;
 	union decon_ioctl_data		ioctl_data;
@@ -501,10 +539,34 @@ int decon_enable(struct decon_device *decon);
 int decon_disable(struct decon_device *decon);
 int __decon_enable(struct decon_device *decon);
 int __decon_disable(struct decon_device *decon);
+int decon_stop(struct decon_device *decon, enum decon_state state);
+int decon_panel_display_on(struct decon_device *decon);
 void decon_activate_vsync(struct decon_device *decon);
+void decon_deactivate_vsync(struct decon_device *decon);
 int decon_wait_for_vsync(struct decon_device *decon, u32 timeout);
 void decon_dump(struct decon_device *decon);
 int decon_show_fb(struct decon_device *decon, struct fb_info *info);
+
+static inline bool decon_is_on(struct decon_device *decon)
+{
+	return decon->state == DECON_STATE_ON || decon->state == DECON_STATE_DOZE;
+}
+
+static inline bool decon_in_aod(struct decon_device *decon)
+{
+	return decon->state == DECON_STATE_DOZE ||
+	       decon->state == DECON_STATE_DOZE_SUSPEND;
+}
+
+/* always-on display */
+void decon_aod_init(struct decon_device *decon);
+void decon_aod_register(struct decon_device *decon);
+void decon_aod_power_mode(struct decon_device *decon, u32 mode);
+void decon_aod_leave(struct decon_device *decon);
+void decon_aod_fail(struct decon_device *decon, int err);
+bool decon_aod_frame_begin(struct decon_device *decon);
+void decon_aod_frame_end(struct decon_device *decon);
+int decon_aod_pm_suspend(struct device *dev);
 
 /* internal only function API */
 int decon_config_eint_for_te(struct platform_device *pdev, struct decon_device *decon);
