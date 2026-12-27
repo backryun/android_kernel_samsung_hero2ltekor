@@ -15,12 +15,7 @@
 
 #include "s5p_mfc_common.h"
 
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-void s5p_mfc_qos_on(struct s5p_mfc_ctx *ctx);
-void s5p_mfc_qos_off(struct s5p_mfc_ctx *ctx);
-#else
 #define s5p_mfc_qos_on(ctx)	do {} while (0)
 #define s5p_mfc_qos_off(ctx)	do {} while (0)
-#endif
 
 #endif /* __S5P_MFC_QOS_H */

@@ -2548,9 +2548,6 @@ int s5p_mfc_init_dec_ctx(struct s5p_mfc_ctx *ctx)
 
 	ctx->framerate = DEC_MAX_FPS;
 	ctx->qos_ratio = 100;
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-	INIT_LIST_HEAD(&ctx->qos_list);
-#endif
 	INIT_LIST_HEAD(&ctx->ts_list);
 
 	INIT_LIST_HEAD(&dec->dpb_queue);

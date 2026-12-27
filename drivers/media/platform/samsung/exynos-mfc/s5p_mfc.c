@@ -2666,38 +2666,9 @@ static struct video_device s5p_mfc_enc_drm_videodev = {
 
 static void *mfc_get_drv_data(struct platform_device *pdev);
 
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-static int parse_mfc_qos_platdata(struct device_node *np, char *node_name,
-	struct s5p_mfc_qos *pdata)
-{
-	int ret = 0;
-	struct device_node *np_qos;
-
-	np_qos = of_find_node_by_name(np, node_name);
-	if (!np_qos) {
-		pr_err("%s: could not find mfc_qos_platdata node\n",
-			node_name);
-		return -EINVAL;
-	}
-
-	of_property_read_u32(np_qos, "thrd_mb", &pdata->thrd_mb);
-	of_property_read_u32(np_qos, "freq_int", &pdata->freq_int);
-	of_property_read_u32(np_qos, "freq_mif", &pdata->freq_mif);
-	of_property_read_u32(np_qos, "freq_cpu", &pdata->freq_cpu);
-	of_property_read_u32(np_qos, "freq_kfc", &pdata->freq_kfc);
-	of_property_read_u32(np_qos, "has_enc_table", &pdata->has_enc_table);
-
-	return ret;
-}
-#endif
-
 static void mfc_parse_dt(struct device_node *np, struct s5p_mfc_dev *mfc)
 {
 	struct s5p_mfc_platdata	*pdata = mfc->pdata;
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-	char node_name[50];
-	int i;
-#endif
 
 	if (!np)
 		return;
@@ -2707,17 +2678,6 @@ static void mfc_parse_dt(struct device_node *np, struct s5p_mfc_dev *mfc)
 	of_property_read_u32(np, "ip_ver", &pdata->ip_ver);
 	of_property_read_u32(np, "clock_rate", &pdata->clock_rate);
 	of_property_read_u32(np, "min_rate", &pdata->min_rate);
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-	of_property_read_u32(np, "num_qos_steps", &pdata->num_qos_steps);
-
-	pdata->qos_table = devm_kzalloc(mfc->device,
-			sizeof(struct s5p_mfc_qos) * pdata->num_qos_steps, GFP_KERNEL);
-
-	for (i = 0; i < pdata->num_qos_steps; i++) {
-		snprintf(node_name, sizeof(node_name), "mfc_qos_variant_%d", i);
-		parse_mfc_qos_platdata(np, node_name, &pdata->qos_table[i]);
-	}
-#endif
 }
 
 /* MFC probe function */
@@ -2727,9 +2687,6 @@ static int s5p_mfc_probe(struct platform_device *pdev)
 	struct video_device *vfd;
 	struct resource *res;
 	int ret = -ENOENT;
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-	int i;
-#endif
 
 	dev_dbg(&pdev->dev, "%s()\n", __func__);
 	dev = devm_kzalloc(&pdev->dev, sizeof(struct s5p_mfc_dev), GFP_KERNEL);
@@ -2963,10 +2920,6 @@ static int s5p_mfc_probe(struct platform_device *pdev)
 	atomic_set(&dev->watchdog_run, 0);
 	timer_setup(&dev->watchdog_timer, s5p_mfc_watchdog, 0);
 
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-	INIT_LIST_HEAD(&dev->qos_queue);
-#endif
-
 	/* HERO2: the "allocator context" of the driver's own buffers */
 	dev->alloc_ctx = dev;
 
@@ -2978,27 +2931,6 @@ static int s5p_mfc_probe(struct platform_device *pdev)
 	}
 	INIT_WORK(&dev->sched_work, mfc_sched_worker);
 
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-	atomic_set(&dev->qos_req_cur, 0);
-
-	dev->qos_req_cnt = kzalloc(dev->pdata->num_qos_steps * sizeof(atomic_t),
-					GFP_KERNEL);
-	if (!dev->qos_req_cnt) {
-		dev_err(&pdev->dev, "failed to allocate QoS request count\n");
-		ret = -ENOMEM;
-		goto err_qos_cnt;
-	}
-	for (i = 0; i < dev->pdata->num_qos_steps; i++)
-		atomic_set(&dev->qos_req_cnt[i], 0);
-
-	for (i = 0; i < dev->pdata->num_qos_steps; i++) {
-		mfc_info_dev("QoS table[%d] int : %d, mif : %d\n",
-				i,
-				dev->pdata->qos_table[i].freq_int,
-				dev->pdata->qos_table[i].freq_mif);
-	}
-#endif
-
 	g_mfc_dev[dev->id] = dev;
 
 	dev_info(&pdev->dev,
@@ -3007,10 +2939,6 @@ static int s5p_mfc_probe(struct platform_device *pdev)
 	return 0;
 
 /* Deinit MFC if probe had failed */
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-err_qos_cnt:
-	destroy_workqueue(dev->sched_wq);
-#endif
 err_wq_sched:
 	destroy_workqueue(dev->watchdog_wq);
 err_wq_watchdog:

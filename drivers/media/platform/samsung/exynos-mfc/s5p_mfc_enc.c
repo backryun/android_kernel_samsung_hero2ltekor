@@ -3688,9 +3688,6 @@ int s5p_mfc_init_enc_ctx(struct s5p_mfc_ctx *ctx)
 
 	ctx->framerate = ENC_DEFAULT_FPS;
 	ctx->qos_ratio = 100;
-#ifdef CONFIG_MFC_USE_BUS_DEVFREQ
-	INIT_LIST_HEAD(&ctx->qos_list);
-#endif
 
 	for (i = 0; i < MFC_MAX_BUFFERS; i++) {
 		INIT_LIST_HEAD(&ctx->src_ctrls[i]);
