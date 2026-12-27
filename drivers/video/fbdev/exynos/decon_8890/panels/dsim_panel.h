@@ -64,12 +64,4 @@ int alpm_set_mode(struct dsim_device *dsim, int enable);
 int esd_get_ddi_status(struct dsim_device *dsim,  int reg);
 #endif
 
-/*
- * Stock: under CONFIG_LCD_DOZE_MODE, which the S7 edge enables.  The panel
- * probe functions record the capability unconditionally; doze itself is not
- * ported.
- */
-#define UNSUPPORT_ALPM					0
-#define SUPPORT_30HZALPM				1
-#define SUPPORT_1HZALPM					2
 #endif
