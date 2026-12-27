@@ -348,6 +348,8 @@ int dsim_wait_for_cmd_done(struct dsim_device *dsim);
 /* What the stock DECON reached through v4l2 sub-device calls */
 int dsim_enable(struct dsim_device *dsim);
 int dsim_disable(struct dsim_device *dsim);
+int dsim_link_up(struct dsim_device *dsim, bool panel_reset);
+void dsim_link_down(struct dsim_device *dsim);
 bool dsim_panel_has_alpm(struct dsim_device *dsim);
 void dsim_dump(struct dsim_device *dsim);
 
