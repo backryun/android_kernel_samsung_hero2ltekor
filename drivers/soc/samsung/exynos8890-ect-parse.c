@@ -433,6 +433,39 @@ out:
 	return ret;
 }
 
+static int parse_timing(struct ect_cur *blk, struct ect8890 *ect)
+{
+	struct ect_cur c = *blk, tc;
+	u32 pv, version, i, j, n, lo, hi, offset;
+
+	if (cur_u32(&c, &pv) || cur_u32(&c, &version) ||
+	    cur_count(&c, ECT8890_MAX_TIMING, &n))
+		return -EINVAL;
+	ect->timing = kcalloc(n ?: 1, sizeof(*ect->timing), GFP_KERNEL);
+	if (!ect->timing)
+		return -ENOMEM;
+	ect->num_timing = n;
+	for (i = 0; i < n; i++) {
+		struct ect8890_timing *t = &ect->timing[i];
+
+		hi = 0;
+		if (cur_u32(&c, &lo) || (pv >= 3 && cur_u32(&c, &hi)) ||
+		    cur_u32(&c, &offset) || cur_at(blk, offset, &tc) ||
+		    cur_count(&tc, ECT8890_MAX_TIMING_PARAMS, &t->num_params) ||
+		    cur_count(&tc, ECT8890_MAX_LEVELS, &t->num_levels))
+			return -EINVAL;
+		t->key = (u64)hi << 32 | lo;
+		t->value = kcalloc(t->num_params * t->num_levels ?: 1,
+				   sizeof(u32), GFP_KERNEL);
+		if (!t->value)
+			return -ENOMEM;
+		for (j = 0; j < t->num_params * t->num_levels; j++)
+			if (cur_u32(&tc, &t->value[j]))
+				return -EINVAL;
+	}
+	return 0;
+}
+
 void ect8890_free(struct ect8890 *ect)
 {
 	u32 i, t;
@@ -459,11 +492,14 @@ void ect8890_free(struct ect8890 *ect)
 		kfree(ect->gen[i].cell);
 	for (i = 0; ect->margin && i < ect->num_margin; i++)
 		kfree(ect->margin[i].uv);
+	for (i = 0; ect->timing && i < ect->num_timing; i++)
+		kfree(ect->timing[i].value);
 	kfree(ect->dvfs);
 	kfree(ect->asv);
 	kfree(ect->pll);
 	kfree(ect->gen);
 	kfree(ect->margin);
+	kfree(ect->timing);
 	memset(ect, 0, sizeof(*ect));
 }
 
@@ -512,6 +548,8 @@ int ect8890_parse(const u8 *blob, size_t size, struct ect8890 *ect)
 			ret = parse_gen(&blk, ect);
 		else if (!strcmp(name, "MARGIN") && !ect->margin)
 			ret = parse_margin(&blk, ect);
+		else if (!strcmp(name, "TIMING") && !ect->timing)
+			ret = parse_timing(&blk, ect);
 		if (ret)
 			goto err;
 	}
@@ -538,6 +576,17 @@ ECT_FIND(asv, ect8890_asv_domain, asv, num_asv)
 ECT_FIND(pll, ect8890_pll, pll, num_pll)
 ECT_FIND(gen, ect8890_gen_table, gen, num_gen)
 ECT_FIND(margin, ect8890_margin_domain, margin, num_margin)
+
+const struct ect8890_timing *ect8890_find_timing(const struct ect8890 *ect,
+						 u64 key)
+{
+	u32 i;
+
+	for (i = 0; i < ect->num_timing; i++)
+		if (ect->timing[i].key == key)
+			return &ect->timing[i];
+	return NULL;
+}
 
 static void decode_domain(u32 half, struct asv8890_domain_fuse *d)
 {
@@ -632,8 +681,7 @@ int asv8890_table_version(const struct ect8890 *ect,
  * get_asv_group() and get_asv_voltage() of S5E8890-asv.c.  The camera
  * domain uses the display's group and SSA fuses there, and so does this.
  * dvs_g3dm is the rail of the GPU's memories for each GPU level.
- * dvfs_mif is left out: Samsung adds a DRAM timing margin and clips its
- * table, which this parser does not reproduce.
+ * dvfs_mif also depends on the memory chips: see asv8890_mif_table().
  */
 static const struct {
 	const char *name;
@@ -646,20 +694,26 @@ static const struct {
 	  "SSA_LITTLE" },
 	{ "dvfs_g3d", offsetof(struct asv8890_fuse, g3d), "g3d", "SSA_G3D" },
 	{ "dvs_g3dm", offsetof(struct asv8890_fuse, g3d), "g3d", "SSA_G3D" },
+	{ "dvfs_mif", offsetof(struct asv8890_fuse, mif), "mif", "SSA_MIF" },
 	{ "dvfs_int", offsetof(struct asv8890_fuse, intr), "int", "SSA_INT" },
 	{ "dvfs_cam", offsetof(struct asv8890_fuse, disp), "disp", "SSA_CAM" },
 	{ "dvfs_disp", offsetof(struct asv8890_fuse, disp), "disp",
 	  "SSA_DISP" },
 };
 
+/* MAX_VOLT_OF_MIF of S5E8890-asv.c */
+#define ASV8890_MIF_MAX_UV	1000000U
+
 /*
  * Frequency -> voltage of one voltage domain for this chip:
  * get_asv_voltage() + asv_voltage_init_table() + asv_ssa_init() of
- * S5E8890-asv.c, with the levels of the DVFS block.
+ * S5E8890-asv.c, with the levels of the DVFS block.  chips: what the memory
+ * chips need on top, or NULL.
  */
-int asv8890_domain_table(const struct ect8890 *ect,
-			 const struct asv8890_fuse *fuse, u32 table_ver,
-			 const char *name, struct exynos8890_domain_table *out)
+static int domain_table(const struct ect8890 *ect,
+			const struct asv8890_fuse *fuse, u32 table_ver,
+			const char *name, const struct ect8890_timing *chips,
+			struct exynos8890_domain_table *out)
 {
 	const struct asv8890_domain_fuse *df = NULL;
 	const struct ect8890_asv_domain *asv;
@@ -667,7 +721,7 @@ int asv8890_domain_table(const struct ect8890 *ect,
 	const struct ect8890_gen_table *ssa = NULL;
 	const struct ect8890_asv_table *tb;
 	u32 subgrp = 256, ssa0_base = 0, ssa0_off = 0, ssa1[8] = { 0 };
-	u32 lv, max_ver, i;
+	u32 lv, max_ver, i, prev = U32_MAX;
 	int group;
 
 	memset(out, 0, sizeof(*out));
@@ -701,6 +755,9 @@ int asv8890_domain_table(const struct ect8890 *ect,
 		return -ERANGE;
 	if (margin && (margin->num_levels != asv->num_levels ||
 		       (u32)group >= margin->num_groups))
+		return -EINVAL;
+
+	if (chips && chips->num_params * chips->num_levels < asv->num_levels)
 		return -EINVAL;
 
 	if (ssa) {
@@ -740,6 +797,12 @@ int asv8890_domain_table(const struct ect8890 *ect,
 			if (m > out->margin_uv_max)
 				out->margin_uv_max = m;
 		}
+		/* A slower level never gets more than the one above it */
+		if (chips) {
+			uv = min(uv + chips->value[lv], ASV8890_MIF_MAX_UV);
+			uv = min(uv, prev);
+			prev = uv;
+		}
 		uv += lv < subgrp ? ssa1[df->ssa10 & 3] : ssa1[(df->ssa11 & 3) + 4];
 		if (ssa0_base && uv < ssa0_base + df->ssa0 * ssa0_off)
 			uv = ssa0_base + df->ssa0 * ssa0_off;
@@ -758,6 +821,25 @@ int asv8890_domain_table(const struct ect8890 *ect,
 		}
 	}
 	return 0;
+}
+
+/* Every domain but dvfs_mif, whose voltages depend on the memory chips */
+int asv8890_domain_table(const struct ect8890 *ect,
+			 const struct asv8890_fuse *fuse, u32 table_ver,
+			 const char *name, struct exynos8890_domain_table *out)
+{
+	if (!strcmp(name, "dvfs_mif"))
+		return -EOPNOTSUPP;
+	return domain_table(ect, fuse, table_ver, name, NULL, out);
+}
+
+int asv8890_mif_table(const struct ect8890 *ect,
+		      const struct asv8890_fuse *fuse, u32 table_ver, u64 key,
+		      struct exynos8890_domain_table *out)
+{
+	return domain_table(ect, fuse, table_ver, "dvfs_mif",
+			    ect8890_find_timing(ect, (key & ~0xffULL) | 0x3),
+			    out);
 }
 
 /* The same for a CPU cluster, with the PLL settings of its clock */
