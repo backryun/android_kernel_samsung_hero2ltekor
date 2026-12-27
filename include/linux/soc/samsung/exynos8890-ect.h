@@ -18,6 +18,8 @@
 #define ECT8890_MAX_PLL_RATES	64
 #define ECT8890_MAX_GEN		32
 #define ECT8890_MAX_GEN_CELLS	1024
+#define ECT8890_MAX_TIMING	64
+#define ECT8890_MAX_TIMING_PARAMS	64
 #define ECT8890_PMIC_STEP_UV	6250
 
 struct ect8890_dvfs_domain {
@@ -77,6 +79,18 @@ struct ect8890_margin_domain {
 	u32 *uv;		/* [num_levels * num_groups] */
 };
 
+/*
+ * TIMING block, one entry per key of the memory chips.  The lowest byte of
+ * the key says what the values are: 1 = memory controller settings of each
+ * MIF level, 3 = microvolts to add to each MIF level.
+ */
+struct ect8890_timing {
+	u64 key;
+	u32 num_params;
+	u32 num_levels;
+	u32 *value;		/* [num_levels * num_params] */
+};
+
 struct ect8890 {
 	char version[5];
 	u32 total_size;
@@ -92,6 +106,8 @@ struct ect8890 {
 	struct ect8890_gen_table *gen;
 	u32 num_margin;
 	struct ect8890_margin_domain *margin;
+	u32 num_timing;
+	struct ect8890_timing *timing;
 };
 
 /* One voltage domain of the fuse block at 0x101E9000 (asv_tbl_info) */
@@ -168,6 +184,10 @@ int asv8890_table_version(const struct ect8890 *ect,
 int asv8890_domain_table(const struct ect8890 *ect,
 			 const struct asv8890_fuse *fuse, u32 table_ver,
 			 const char *name, struct exynos8890_domain_table *out);
+/* dvfs_mif; key: what the boot loader left about the memory chips */
+int asv8890_mif_table(const struct ect8890 *ect,
+		      const struct asv8890_fuse *fuse, u32 table_ver, u64 key,
+		      struct exynos8890_domain_table *out);
 int asv8890_cluster_table(const struct ect8890 *ect,
 			  const struct asv8890_fuse *fuse, u32 table_ver,
 			  enum exynos8890_cluster cluster,
@@ -182,6 +202,8 @@ const struct ect8890_gen_table *ect8890_find_gen(const struct ect8890 *ect,
 						 const char *name);
 const struct ect8890_margin_domain *
 ect8890_find_margin(const struct ect8890 *ect, const char *name);
+const struct ect8890_timing *ect8890_find_timing(const struct ect8890 *ect,
+						 u64 key);
 
 #if IS_ENABLED(CONFIG_EXYNOS8890_ECT)
 /*
@@ -192,6 +214,7 @@ const struct exynos8890_cluster_table *
 exynos8890_ect_cluster(enum exynos8890_cluster cluster);
 const struct exynos8890_domain_table *exynos8890_ect_domain(const char *name);
 const struct asv8890_fuse *exynos8890_asv_fuse(void);
+const struct ect8890 *exynos8890_ect(void);
 #else
 static inline const struct exynos8890_cluster_table *
 exynos8890_ect_cluster(enum exynos8890_cluster cluster)
@@ -206,6 +229,11 @@ exynos8890_ect_domain(const char *name)
 }
 
 static inline const struct asv8890_fuse *exynos8890_asv_fuse(void)
+{
+	return NULL;
+}
+
+static inline const struct ect8890 *exynos8890_ect(void)
 {
 	return NULL;
 }

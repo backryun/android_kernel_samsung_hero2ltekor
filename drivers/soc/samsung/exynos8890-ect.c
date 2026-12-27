@@ -89,6 +89,13 @@ const struct asv8890_fuse *exynos8890_asv_fuse(void)
 }
 EXPORT_SYMBOL_GPL(exynos8890_asv_fuse);
 
+/* The tables as the boot loader left them, NULL if they could not be read */
+const struct ect8890 *exynos8890_ect(void)
+{
+	return ect_ok ? &ect : NULL;
+}
+EXPORT_SYMBOL_GPL(exynos8890_ect);
+
 /* exynos_smc_readsfr() of the vendor kernel: x0 = 0 and the value in x2 */
 static int asv_read_fuse_words(u32 *raw)
 {
@@ -141,8 +148,8 @@ static int summary_show(struct seq_file *s, void *unused)
 			seq_printf(s, " %d", d->table[t].version);
 		seq_putc(s, '\n');
 	}
-	seq_printf(s, "PLLs: %u, GEN tables: %u, MARGIN domains: %u\n",
-		   ect.num_pll, ect.num_gen, ect.num_margin);
+	seq_printf(s, "PLLs: %u, GEN tables: %u, MARGIN domains: %u, memory timing keys: %u\n",
+		   ect.num_pll, ect.num_gen, ect.num_margin, ect.num_timing);
 
 	if (!fuse_ok) {
 		if (!asv_smc)

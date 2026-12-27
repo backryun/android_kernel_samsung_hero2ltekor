@@ -3208,6 +3208,29 @@
 	regulator-ramp-delay = <6000>;
 };
 
+/*
+ * Memory (BUCK1) and internal bus (BUCK4): from the lowest value of this
+ * unit's table to the limit of the stock device tree.  exynos8890-busfreq
+ * never goes above the value it finds at boot.
+ */
+&s2mps16_buck1 {
+	regulator-min-microvolt = <575000>;
+	regulator-max-microvolt = <1000000>;
+	regulator-ramp-delay = <6000>;
+};
+
+&s2mps16_buck4 {
+	regulator-min-microvolt = <600000>;
+	regulator-max-microvolt = <1000000>;
+	regulator-ramp-delay = <6000>;
+};
+
+&busfreq {
+	vdd-mif-supply = <&s2mps16_buck1>;
+	vdd-int-supply = <&s2mps16_buck4>;
+	status = "okay";
+};
+
 &cpufreq {
 	vdd-mngs-supply = <&s2mps16_buck2>;
 	vdd-apollo-supply = <&s2mps16_buck3>;

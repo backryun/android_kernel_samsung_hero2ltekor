@@ -225,6 +225,22 @@
 		status = "disabled";
 	};
 
+	/*
+	 * Speed of the memory and of the internal bus by hand
+	 * (drivers/soc/samsung/exynos8890-busfreq.c).  A level may run
+	 * from any of these PLLs, so the driver keeps them on.
+	 */
+	busfreq: busfreq {
+		compatible = "samsung,exynos8890-busfreq";
+		clocks = <&cmu_top CLK_MOUT_TOP_SCLK_BUS0_PLL>,
+			 <&cmu_top CLK_MOUT_TOP_SCLK_BUS1_PLL>,
+			 <&cmu_top CLK_MOUT_TOP_SCLK_BUS2_PLL>,
+			 <&cmu_top CLK_MOUT_TOP_BUS3_PLL>;
+		clock-names = "bus0_pll", "bus1_pll", "bus2_pll",
+			      "bus3_pll";
+		status = "disabled";
+	};
+
 	soc: soc@0 {
 		compatible = "simple-bus";
 		ranges = <0x0 0x0 0x0 0x20000000>;

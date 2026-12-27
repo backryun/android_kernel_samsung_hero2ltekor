@@ -2844,11 +2844,23 @@ static void __init exynos8890_top_select_only_input(struct device_node *np)
 	iounmap(base);
 }
 
+static struct samsung_clk_provider *exynos8890_top_ctx;
+
+/*
+ * The select field and the gate of a multiplexer share a register, so the
+ * memory and bus speed driver, which moves some of them itself, has to hold
+ * the lock the gates are switched under.
+ */
+spinlock_t *exynos8890_cmu_top_lock(void)
+{
+	return exynos8890_top_ctx ? &exynos8890_top_ctx->lock : NULL;
+}
+
 static void __init exynos8890_cmu_top_init(struct device_node *np)
 {
 	exynos8890_init_clocks(np, &top_cmu_info);
 	exynos8890_top_select_only_input(np);
-	samsung_cmu_register_one(np, &top_cmu_info);
+	exynos8890_top_ctx = samsung_cmu_register_one(np, &top_cmu_info);
 }
 
 /* Register CMU_TOP early, as it's a dependency for other early domains */

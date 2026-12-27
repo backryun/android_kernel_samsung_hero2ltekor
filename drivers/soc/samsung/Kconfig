@@ -43,6 +43,19 @@ config EXYNOS8890_BTS
 	  camera sensor DMA competes at the reset priority. Changes no clock
 	  or voltage.
 
+config EXYNOS8890_BUSFREQ
+	bool "Exynos 8890 memory and bus speed, set by hand"
+	depends on EXYNOS8890_ECT && EXYNOS_ARM64_COMMON_CLK
+	depends on REGULATOR && MFD_SEC_CORE
+	depends on DEBUG_FS
+	help
+	  Shows the speed and voltage of the memory (MIF) and of the internal
+	  bus (INT) of the Exynos 8890 in debugfs under exynos8890-busfreq/,
+	  with the levels of the boot loader's table for this unit.  With
+	  exynos8890_busfreq.on=1 on the kernel command line a level can also
+	  be chosen there, as Samsung's kernel does it.  Nothing changes the
+	  speed by itself.
+
 config EXYNOS8890_ECT
 	bool "Exynos 8890 ECT and ASV fuse reader (read-only)"
 	depends on ARCH_EXYNOS && ARM64

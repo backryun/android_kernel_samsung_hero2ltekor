@@ -127,11 +127,19 @@ static bool s2mps16_volatile(struct device *dev, unsigned int reg)
 	return reg != S2MPS16_REG_B2CTRL2 && reg != S2MPS16_REG_B3CTRL2;
 }
 
+/* Nothing is known about the registers between the last two */
+static bool s2mps16_known(struct device *dev, unsigned int reg)
+{
+	return reg <= S2MPS16_REG_SQE_CTRL || reg == S2MPS16_REG_VTH_OFFSET;
+}
+
 static const struct regmap_config s2mps16_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 8,
 
-	.max_register = S2MPS16_REG_SQE_CTRL,
+	.max_register = S2MPS16_REG_VTH_OFFSET,
+	.readable_reg = s2mps16_known,
+	.writeable_reg = s2mps16_known,
 	.volatile_reg = s2mps16_volatile,
 	.cache_type = REGCACHE_MAPLE,
 };
