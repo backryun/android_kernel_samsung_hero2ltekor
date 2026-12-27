@@ -40,6 +40,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/soc/samsung/exynos8890-busfreq.h>
 #include <linux/soc/samsung/exynos8890-cmu.h>
 #include <linux/soc/samsung/exynos8890-ect.h>
 #include <linux/spinlock.h>
@@ -301,7 +302,9 @@ struct busfreq {
 	u8 pass_adj, start_adj;
 	u16 dll_lock[NUM_CH];
 	s8 gate[NUM_CH][2];
-	bool volt;
+	bool volt;		/* the table's voltages are in use */
+	bool volt_asked;	/* and that is what debugfs asked for */
+	bool cold;
 	bool vth_known;
 	unsigned int boot_vth, vth;
 	u32 irqs_off_us;	/* longest time */
@@ -1233,6 +1236,7 @@ static int busfreq_home(struct busfreq *bf)
 {
 	int ret;
 
+	bf->volt_asked = false;
 	if (!bf->stop && !bf->volt && bf->mif.lv == bf->mif.boot_lv &&
 	    bf->intr.lv == bf->intr.boot_lv)
 		return 0;
@@ -1299,11 +1303,16 @@ DEFINE_DEBUGFS_ATTRIBUTE(level_fops, level_get, level_set, "%llu\n");
 static int volt_write(void *data, u64 val)
 {
 	struct busfreq *bf = data;
+	int ret;
 
 	if (val > 1)
 		return -EINVAL;
 	guard(mutex)(&bf->lock);
-	return refused(bf) ?: volt_set(bf, val);
+	ret = refused(bf);
+	if (ret)
+		return ret;
+	bf->volt_asked = val;
+	return volt_set(bf, val && !bf->cold);
 }
 
 static int volt_read(void *data, u64 *val)
@@ -1402,8 +1411,8 @@ static int state_show(struct seq_file *s, void *unused)
 	domain_show(s, bf, &bf->intr);
 	seq_printf(s, "interrupts off for at most %u us\n", bf->irqs_off_us);
 	why = others_running(bf);
-	seq_printf(s, "volt %d; clocks left to other drivers, one is on: %s\n",
-		   bf->volt, why ?: "none");
+	seq_printf(s, "volt %d%s; clocks left to other drivers, one is on: %s\n",
+		   bf->volt, bf->cold ? " (cold)" : "", why ?: "none");
 	seq_printf(s, "memory chips %#llx: timing %s, extra voltage %s\n",
 		   bf->key, bf->timing ? "found" : "missing",
 		   ect8890_find_timing(exynos8890_ect(),
@@ -1464,6 +1473,26 @@ DEFINE_SHOW_ATTRIBUTE(tables);
 /* ---- the parameter "on" ------------------------------------------------------------ */
 
 static struct busfreq *busfreq;	/* set at the end of the probe */
+
+/*
+ * On a cold chip Samsung's kernel adds 25 mV to every level.  Here all levels
+ * get the boot loader's voltage then, which is never less than that, except
+ * at the levels that have the boot loader's voltage anyway.
+ */
+void exynos8890_busfreq_cold(bool cold)
+{
+	/* With the store at the end of the probe */
+	struct busfreq *bf = smp_load_acquire(&busfreq);
+	bool volt;
+
+	if (!bf)
+		return;
+	guard(mutex)(&bf->lock);
+	bf->cold = cold;
+	volt = bf->volt_asked && !cold;
+	if (volt != bf->volt && !refusal(bf))
+		volt_set(bf, volt);
+}
 
 /* Off again only when the boot loader's levels and voltages are back */
 static int on_set(const char *val, const struct kernel_param *kp)
@@ -1751,7 +1780,8 @@ static int busfreq_probe(struct platform_device *pdev)
 	debugfs_create_file_unsafe("int_level", 0600, dir, &bf->intr,
 				   &level_fops);
 	debugfs_create_file_unsafe("volt", 0600, dir, bf, &volt_fops);
-	busfreq = bf;
+	/* From here on the other drivers find it */
+	smp_store_release(&busfreq, bf);
 
 	why = !on ? "off" : !bf->timing ? "memory chips not in the table" :
 	      bf->mif.lv < 0 || bf->intr.lv < 0 ? "clocks match no level" :
