@@ -59,11 +59,12 @@ enum max3012_led_idx {
 #define MAX30102_REG_FIFO_RD_PTR		0x06
 #define MAX30102_REG_FIFO_DATA			0x07
 #define MAX30102_REG_FIFO_DATA_BYTES		3
+#define MAX30102_REG_FIFO_DATA_ENTRY_COUNT	32
 
 #define MAX30102_REG_FIFO_CONFIG		0x08
 #define MAX30102_REG_FIFO_CONFIG_AVG_4SAMPLES	BIT(1)
 #define MAX30102_REG_FIFO_CONFIG_AVG_SHIFT	5
-#define MAX30102_REG_FIFO_CONFIG_AFULL		BIT(0)
+#define MAX30102_REG_FIFO_CONFIG_AFULL		15 /* free slots */
 
 #define MAX30102_REG_MODE_CONFIG		0x09
 #define MAX30102_REG_MODE_CONFIG_MODE_NONE	0x00
@@ -245,9 +246,10 @@ static inline int max30102_fifo_count(struct max30102_data *data)
 	if (ret)
 		return ret;
 
-	/* FIFO has one sample slot left */
+	/* the interrupt comes with this many samples, 150 ms before a loss */
 	if (val & MAX30102_REG_INT_STATUS_FIFO_RDY)
-		return 1;
+		return MAX30102_REG_FIFO_DATA_ENTRY_COUNT -
+		       MAX30102_REG_FIFO_CONFIG_AFULL;
 
 	return 0;
 }
