@@ -26,6 +26,12 @@ properties:
     maxItems: 1
     description: Connected to ADC_RDY pin.
 
+  vdd-supply:
+    description: Supply of the analog and digital part, 1.8 V.
+
+  vled-supply:
+    description: Supply of the LEDs, 3.3 V.
+
   maxim,red-led-current-microamp:
     description: RED LED current. Each step is approximately 200 microamps.
     minimum: 0
@@ -57,6 +63,8 @@ required:
   - compatible
   - reg
   - interrupts
+  - vdd-supply
+  - vled-supply
 
 examples:
   - |
@@ -71,6 +79,8 @@ examples:
             maxim,ir-led-current-microamp = <7000>;
             interrupt-parent = <&gpio1>;
             interrupts = <16 2>;
+            vdd-supply = <&reg_1v8>;
+            vled-supply = <&reg_3v3>;
         };
     };
 ...
