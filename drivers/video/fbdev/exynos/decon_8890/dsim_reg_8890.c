@@ -313,6 +313,10 @@ int dsim_reg_enable_pll(u32 id, u32 en)
 	u32 cnt;
 
 	if (en) {
+		/*
+		 * It counts as stable after DSIM_PLL_STABLE_TIME cycles, 0.6 ms
+		 * at 133 MHz, 3 ms at 26 MHz: wait by time, 10 ms at most.
+		 */
 		cnt = 1000;
 		dsim_reg_clear_int(id, DSIM_INTSRC_PLL_STABLE);
 
@@ -321,8 +325,11 @@ int dsim_reg_enable_pll(u32 id, u32 en)
 			cnt--;
 			if (dsim_reg_is_pll_stable(id))
 				return 0;
-			if (cnt == 0)
+			if (cnt == 0) {
+				dsim_err("dsim%d DPHY PLL is not stable\n", id);
 				return -EBUSY;
+			}
+			udelay(10);
 		}
 	} else {
 		dsim_reg_set_pll(id, 0);
