@@ -466,6 +466,48 @@ static int parse_timing(struct ect_cur *blk, struct ect8890 *ect)
 	return 0;
 }
 
+static int parse_minlock(struct ect_cur *blk, struct ect8890 *ect)
+{
+	struct ect_cur c = *blk, dc;
+	struct ect_dir dir;
+	u32 i, j;
+	int ret;
+
+	ret = dir_read(&c, ECT8890_MAX_MINLOCK, &dir);
+	if (ret)
+		return ret;
+	ect->minlock = kcalloc(dir.num ?: 1, sizeof(*ect->minlock),
+			       GFP_KERNEL);
+	if (!ect->minlock) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	ect->num_minlock = dir.num;
+	for (i = 0; i < dir.num; i++) {
+		struct ect8890_minlock *d = &ect->minlock[i];
+
+		strscpy(d->name, dir.name[i], ECT8890_NAME_LEN);
+		ret = -EINVAL;
+		if (cur_at(blk, dir.offset[i], &dc) ||
+		    cur_count(&dc, ECT8890_MAX_LEVELS, &d->num_levels))
+			goto out;
+		d->level = kcalloc(d->num_levels ?: 1, sizeof(*d->level),
+				   GFP_KERNEL);
+		if (!d->level) {
+			ret = -ENOMEM;
+			goto out;
+		}
+		for (j = 0; j < d->num_levels; j++)
+			if (cur_u32(&dc, &d->level[j].main_khz) ||
+			    cur_u32(&dc, &d->level[j].sub_khz))
+				goto out;
+	}
+	ret = 0;
+out:
+	dir_free(&dir);
+	return ret;
+}
+
 void ect8890_free(struct ect8890 *ect)
 {
 	u32 i, t;
@@ -494,12 +536,15 @@ void ect8890_free(struct ect8890 *ect)
 		kfree(ect->margin[i].uv);
 	for (i = 0; ect->timing && i < ect->num_timing; i++)
 		kfree(ect->timing[i].value);
+	for (i = 0; ect->minlock && i < ect->num_minlock; i++)
+		kfree(ect->minlock[i].level);
 	kfree(ect->dvfs);
 	kfree(ect->asv);
 	kfree(ect->pll);
 	kfree(ect->gen);
 	kfree(ect->margin);
 	kfree(ect->timing);
+	kfree(ect->minlock);
 	memset(ect, 0, sizeof(*ect));
 }
 
@@ -550,6 +595,8 @@ int ect8890_parse(const u8 *blob, size_t size, struct ect8890 *ect)
 			ret = parse_margin(&blk, ect);
 		else if (!strcmp(name, "TIMING") && !ect->timing)
 			ret = parse_timing(&blk, ect);
+		else if (!strcmp(name, "MINLOCK") && !ect->minlock)
+			ret = parse_minlock(&blk, ect);
 		if (ret)
 			goto err;
 	}
@@ -576,6 +623,7 @@ ECT_FIND(asv, ect8890_asv_domain, asv, num_asv)
 ECT_FIND(pll, ect8890_pll, pll, num_pll)
 ECT_FIND(gen, ect8890_gen_table, gen, num_gen)
 ECT_FIND(margin, ect8890_margin_domain, margin, num_margin)
+ECT_FIND(minlock, ect8890_minlock, minlock, num_minlock)
 
 const struct ect8890_timing *ect8890_find_timing(const struct ect8890 *ect,
 						 u64 key)

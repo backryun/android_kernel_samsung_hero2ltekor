@@ -20,6 +20,7 @@
 #define ECT8890_MAX_GEN_CELLS	1024
 #define ECT8890_MAX_TIMING	64
 #define ECT8890_MAX_TIMING_PARAMS	64
+#define ECT8890_MAX_MINLOCK	8
 #define ECT8890_PMIC_STEP_UV	6250
 
 struct ect8890_dvfs_domain {
@@ -91,6 +92,21 @@ struct ect8890_timing {
 	u32 *value;		/* [num_levels * num_params] */
 };
 
+/*
+ * MINLOCK block: the slowest memory (sub) for each speed of a CPU cluster
+ * (main), fastest first.  Domains "dvfs_little" and "dvfs_big".
+ */
+struct ect8890_minlock_level {
+	u32 main_khz;
+	u32 sub_khz;
+};
+
+struct ect8890_minlock {
+	char name[ECT8890_NAME_LEN];
+	u32 num_levels;
+	struct ect8890_minlock_level *level;
+};
+
 struct ect8890 {
 	char version[5];
 	u32 total_size;
@@ -108,6 +124,8 @@ struct ect8890 {
 	struct ect8890_margin_domain *margin;
 	u32 num_timing;
 	struct ect8890_timing *timing;
+	u32 num_minlock;
+	struct ect8890_minlock *minlock;
 };
 
 /* One voltage domain of the fuse block at 0x101E9000 (asv_tbl_info) */
@@ -204,6 +222,8 @@ const struct ect8890_margin_domain *
 ect8890_find_margin(const struct ect8890 *ect, const char *name);
 const struct ect8890_timing *ect8890_find_timing(const struct ect8890 *ect,
 						 u64 key);
+const struct ect8890_minlock *
+ect8890_find_minlock(const struct ect8890 *ect, const char *name);
 
 #if IS_ENABLED(CONFIG_EXYNOS8890_ECT)
 /*
