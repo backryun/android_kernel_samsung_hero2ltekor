@@ -82,7 +82,12 @@ enum s2mps16_reg {
 	S2MPS16_REG_TCXO_CTRL = 0x6d,
 	S2MPS16_REG_SELMIF = 0x6e,
 	S2MPS16_REG_SQE_CTRL = 0x6f,
+	S2MPS16_REG_VTH_OFFSET = 0xff,
 };
+
+/* S2MPS16_REG_VTH_OFFSET: for a MIF clock of 1539 MHz and more, and below */
+#define S2MPS16_UP_VTH		0x04
+#define S2MPS16_DOWN_VTH	0x00
 
 /* S2MPS16 regulator ids */
 enum s2mps16_regulators {
