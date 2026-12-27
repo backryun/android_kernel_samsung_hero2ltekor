@@ -74,11 +74,15 @@
 #define PSCDC_CTRL1		0x1004
 #define PSCDC_SCI_FIFO(n)	(0x1010 + 4 * (n))
 #define PSCDC_SMC_FIFO(n)	(0x1020 + 4 * (n))
-/* These four act on all channels; the result shows in each CMU_MIF */
-#define MIF_PLL_CON0		0x1080
-#define MIF_MUX_PLL		0x1088
-#define MIF_MUX_BUS_PLL		0x108c
-#define MIF_MUX_ACLK		0x1090
+/*
+ * MIF_CLK_CTRL0 to 4.  They act on all channels; the result shows in each
+ * CMU_MIF.
+ */
+#define MIF_CLK_CTRL(n)		(0x1080 + 4 * (n))
+#define MIF_PLL_CON0		MIF_CLK_CTRL(0)
+#define MIF_MUX_PLL		MIF_CLK_CTRL(2)
+#define MIF_MUX_BUS_PLL		MIF_CLK_CTRL(3)
+#define MIF_MUX_ACLK		MIF_CLK_CTRL(4)
 
 /* CMU_MIF and CMU_CCORE */
 #define MIFN_PLL_LOCK		0x0000
@@ -549,6 +553,12 @@ static u32 member_now(struct busfreq *bf, const struct busfreq_member *m)
 	}
 }
 
+static bool pscdc_busy(struct busfreq *bf)
+{
+	return rd(bf, CMU_TOP + PSCDC_CTRL0) &
+	       (PSCDC_CTRL0_START | PSCDC_CTRL0_PAUSE);
+}
+
 /* What the clock table does not say: SCI clock and state of each channel */
 static bool mif_channels_fit(struct busfreq *bf, int lv)
 {
@@ -560,8 +570,7 @@ static bool mif_channels_fit(struct busfreq *bf, int lv)
 	if (((rd(bf, CMU_TOP + MUX_ACLK_CCORE_800) >> MUX_SHIFT) & 7) !=
 	    p[P_MUX] ||
 	    (rd(bf, CMU_TOP + DIV_ACLK_CCORE_800) & 0xf) != p[P_DIV] ||
-	    (rd(bf, CMU_TOP + PSCDC_CTRL0) &
-	     (PSCDC_CTRL0_START | PSCDC_CTRL0_PAUSE)))
+	    pscdc_busy(bf))
 		return false;
 	for (ch = 0; ch < NUM_CH; ch++) {
 		u32 v = rd(bf, CMU_MIF(ch) + MIFN_PLL_CON0);
@@ -1317,17 +1326,74 @@ static void domain_show(struct seq_file *s, struct busfreq *bf,
 		   d->fails, d->longest_us);
 }
 
+/*
+ * One line that says whether all is as a change needs it.  At the boot
+ * loader's level the voltage must be the table's; at another level the boot
+ * loader's voltage is right as well.
+ */
+static void check_show(struct seq_file *s, struct busfreq *bf)
+{
+	struct busfreq_domain *const all[] = { &bf->mif, &bf->intr };
+	bool good = true;
+	int i;
+
+	seq_puts(s, "check:");
+	for (i = 0; i < ARRAY_SIZE(all); i++) {
+		struct busfreq_domain *d = all[i];
+		int lv = level_now(bf, d), uv = regulator_get_voltage(d->vdd);
+
+		if (lv < 0) {
+			seq_printf(s, " %s clocks match no level;", d->name);
+			good = false;
+		} else if (uv != d->tab->uv[lv] &&
+			   (lv == d->boot_lv || uv != d->boot_uv)) {
+			seq_printf(s, " %s level %d has %d uV, not %u;",
+				   d->name, lv, uv, d->tab->uv[lv]);
+			good = false;
+		}
+	}
+	if (!bf->timing) {
+		seq_puts(s, " no timing for these memory chips;");
+		good = false;
+	}
+	if (!bf->train_ok) {
+		seq_printf(s, " training magic %#x;", bf->train_magic);
+		good = false;
+	}
+	if (pscdc_busy(bf)) {
+		seq_puts(s, " PSCDC busy;");
+		good = false;
+	}
+	if (bf->stop) {
+		seq_printf(s, " %s;", bf->stop);
+		good = false;
+	}
+	seq_puts(s, good ? " OK\n" : "\n");
+}
+
 static int state_show(struct seq_file *s, void *unused)
 {
-	static const u16 top[] = {
-		MIF_PLL_CON0, MIF_MUX_PLL, MIF_MUX_BUS_PLL, MIF_MUX_ACLK,
-		BUS3_PLL + 0x100, MUX_BUS3_PLL, MUX_ACLK_CCORE_800,
-		DIV_ACLK_CCORE_800, EN_SCLK_BUS_PLL_MIF, PSCDC_CTRL0,
-		PSCDC_CTRL1,
+	static const struct {
+		const char *name;
+		u16 reg;
+	} top[] = {
+		{ "MIF_CLK_CTRL0", MIF_CLK_CTRL(0) },
+		{ "MIF_CLK_CTRL1", MIF_CLK_CTRL(1) },
+		{ "MIF_CLK_CTRL2", MIF_CLK_CTRL(2) },
+		{ "MIF_CLK_CTRL3", MIF_CLK_CTRL(3) },
+		{ "MIF_CLK_CTRL4", MIF_CLK_CTRL(4) },
+		{ "BUS3_PLL_CON0", BUS3_PLL + 0x100 },
+		{ "MUX_BUS3_PLL", MUX_BUS3_PLL },
+		{ "MUX_ACLK_CCORE_800", MUX_ACLK_CCORE_800 },
+		{ "DIV_ACLK_CCORE_800", DIV_ACLK_CCORE_800 },
+		{ "ENABLE_SCLK_BUS_PLL_MIF", EN_SCLK_BUS_PLL_MIF },
+		{ "PSCDC_CTRL0", PSCDC_CTRL0 },
+		{ "PSCDC_CTRL1", PSCDC_CTRL1 },
 	};
 	struct busfreq *bf = s->private;
+	unsigned int vth;
 	const char *why;
-	int i;
+	int i, ret;
 
 	guard(mutex)(&bf->lock);
 	why = refusal(bf);
@@ -1349,8 +1415,14 @@ static int state_show(struct seq_file *s, void *unused)
 		seq_printf(s, "  channel %d: lock %u, gate %d %d\n", i,
 			   bf->dll_lock[i], bf->gate[i][0], bf->gate[i][1]);
 	for (i = 0; i < ARRAY_SIZE(top); i++)
-		seq_printf(s, "%#x = %#010x\n", CMU_TOP + top[i],
-			   rd(bf, CMU_TOP + top[i]));
+		seq_printf(s, "%s (%#x) = 0x%08x\n", top[i].name,
+			   CMU_TOP + top[i].reg, rd(bf, CMU_TOP + top[i].reg));
+	ret = regmap_read(bf->pmic, S2MPS16_REG_VTH_OFFSET, &vth);
+	if (ret)
+		seq_printf(s, "S2MPS16 0xff cannot be read (%d)\n", ret);
+	else
+		seq_printf(s, "S2MPS16 0xff = 0x%02x\n", vth);
+	check_show(s, bf);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(state);
