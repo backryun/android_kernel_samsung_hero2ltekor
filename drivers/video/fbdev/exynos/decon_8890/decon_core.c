@@ -34,8 +34,8 @@
  * The always-on display (stock: doze/ALPM) is in decon_aod.c.
  *
  * Not ported (see also decon.h): LPD/hibernation, window (partial) update,
- * DSU, TUI, content protection, write-back, BTS and bus/int frequency
- * locks, ESD detection and recovery, the event log.
+ * DSU, TUI, content protection, write-back, BTS, ESD detection and recovery,
+ * the event log.
 */
 
 #include <linux/kernel.h>
@@ -54,6 +54,7 @@
 #include <linux/file.h>
 #include <linux/iosys-map.h>
 #include <linux/exynos_ion.h>
+#include <linux/soc/samsung/exynos8890-busfreq.h>
 #include <linux/iommu.h>
 #include <linux/pm_runtime.h>
 #include <linux/ratelimit.h>
@@ -995,6 +996,7 @@ int __decon_enable(struct decon_device *decon)
 	}
 
 	pm_stay_awake(decon->dev);
+	exynos8890_busfreq_display_need(1);
 
 	/* panel power, D-PHY, DSIM, panel reset and init, DISPLAY_ON */
 	ret = dsim_enable(decon->dsim);
@@ -1089,6 +1091,7 @@ int decon_stop(struct decon_device *decon, enum decon_state state)
 	if (ret)
 		decon_err("stopping stream failed for dsim\n");
 
+	exynos8890_busfreq_display_now(0);
 	pm_relax(decon->dev);
 
 	if (decon->pdata->psr_mode != DECON_VIDEO_MODE) {
@@ -1573,6 +1576,7 @@ static void decon_send_frame(struct decon_device *decon, struct decon_reg_data *
 
 	decon_to_psr_info(decon, &psr);
 
+	exynos8890_busfreq_display_need(regs->num_of_window);
 	target = decon->frame_start_cnt_cur + 1;
 	done = decon->frame_done_cnt_cur;
 	__decon_update_regs(decon, regs);
@@ -1584,6 +1588,9 @@ static void decon_send_frame(struct decon_device *decon, struct decon_reg_data *
 		/* stock: BUG(), or ESD recovery if the panel reports a reset */
 		pr_err_ratelimited("decon: shadow update timeout, frame not shown\n");
 		decon_dump(decon);
+	} else {
+		/* DECON reads this frame now, the one before is out */
+		exynos8890_busfreq_display_now(regs->num_of_window);
 	}
 
 	/* clear I80 Framedone pending interrupt */
