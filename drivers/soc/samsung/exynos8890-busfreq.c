@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Exynos 8890: speed of the memory (MIF) and of the internal bus (INT), set
- * by hand through debugfs or, with the parameter "auto", by what the CPUs, the
+ * by hand through debugfs or, with the parameter "automatic", by what the CPUs, the
  * GPU, the display, the video codec and the camera need.
  *
  * The boot loader leaves both at their fastest level.  Each level is one row
@@ -350,7 +350,7 @@ struct busfreq {
 };
 
 static bool on;
-static bool automatic;		/* the parameter "auto" */
+static bool automatic;		/* the parameter */
 static bool sleep_low;
 
 /* ---- registers ----------------------------------------------------------- */
@@ -1893,7 +1893,7 @@ static int auto_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(auto);
 
-/* ---- the parameters "on" and "auto" ------------------------------------------------ */
+/* ---- the parameters "on" and "automatic" -------------------------------------------- */
 
 /*
  * On a cold chip Samsung's kernel adds 25 mV to every level.  Here all levels
@@ -1949,7 +1949,7 @@ static const struct kernel_param_ops on_ops = {
 	.get = param_get_bool,
 };
 module_param_cb(on, &on_ops, &on, 0600);
-MODULE_PARM_DESC(on, "Allow changes of the memory and bus speed, through debugfs or by auto (default off: nothing is written)");
+MODULE_PARM_DESC(on, "Allow changes of the memory and bus speed, through debugfs or automatically (default off: nothing is written)");
 
 /* Off again only when the boot loader's levels are back */
 static int auto_set(const char *val, const struct kernel_param *kp)
@@ -1983,11 +1983,12 @@ static const struct kernel_param_ops auto_ops = {
 	.set = auto_set,
 	.get = param_get_bool,
 };
-module_param_cb(auto, &auto_ops, &automatic, 0600);
-MODULE_PARM_DESC(auto, "While on is Y: set the speeds by what CPUs, GPU, display, codec and camera need (default off)");
+/* Not "auto": that is a macro of the kernel */
+module_param_cb(automatic, &auto_ops, &automatic, 0600);
+MODULE_PARM_DESC(automatic, "While on is Y: set the speeds by what CPUs, GPU, display, codec and camera need (default off)");
 
 module_param(sleep_low, bool, 0600);
-MODULE_PARM_DESC(sleep_low, "While auto runs: sleep at 421 / 255 MHz, not at the speeds found at boot (default off)");
+MODULE_PARM_DESC(sleep_low, "While automatic control runs: sleep at 421 / 255 MHz, not at the speeds found at boot (default off)");
 
 /* ---- sleep, restart, probe --------------------------------------------------------- */
 
