@@ -28,6 +28,9 @@
 #define MAX30102_DRV_NAME	"max30102"
 #define MAX30102_PART_NUMBER	0x15
 
+/* what comes out at 400 samples/s, averaged over 4 */
+#define MAX30102_SAMPLE_RATE	100
+
 enum max30102_chip_id {
 	max30102,
 	max30105,
@@ -134,6 +137,7 @@ static const unsigned long max30105_scan_masks[] = {
 		.type = IIO_INTENSITY, \
 		.channel2 = _mod, \
 		.modified = 1, \
+		.info_mask_shared_by_all = BIT(IIO_CHAN_INFO_SAMP_FREQ), \
 		.scan_index = _si, \
 		.scan_type = { \
 			.sign = 'u', \
@@ -509,6 +513,10 @@ any_mode_retry:
 		*val = 1000;  /* 62.5 */
 		*val2 = 16;
 		ret = IIO_VAL_FRACTIONAL;
+		break;
+	case IIO_CHAN_INFO_SAMP_FREQ:
+		*val = MAX30102_SAMPLE_RATE;
+		ret = IIO_VAL_INT;
 		break;
 	}
 
