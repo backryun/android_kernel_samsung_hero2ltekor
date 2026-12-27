@@ -250,6 +250,7 @@ static const char * const others_clk[] = {
 };
 
 /* Their power domains, with the status register in the PMU */
+#define OTHERS_CODEC		3	/* the last one, see blocks_ask() */
 static const char * const others_pd[] = { "cam1", "isp0", "isp1", "mfc" };
 static const u32 others_status[] = {
 	PMU + 0x40a4, PMU + 0x4144, PMU + 0x4164, PMU + 0x4184,
@@ -319,6 +320,8 @@ struct busfreq {
 	bool pll_held;
 	struct busfreq_guard guard[ARRAY_SIZE(others_pd)];
 	unsigned long others_on;	/* bits of others_pd, on or about to be */
+	unsigned int codec_blocks;	/* a second, 0: not known */
+	bool codec_encodes;
 	u64 key;
 	u32 train_pa;
 	u32 train_magic;
@@ -1522,11 +1525,36 @@ static void auto_work(struct work_struct *work)
 	auto_step(bf);
 }
 
+/* Samsung's mfc_qos_table.  Blocks are 16 x 16 pixels, counted for a second */
+static const struct {
+	u32 blocks;		/* up to */
+	u32 mif, enc_mif;	/* enc_mif: an encoder is among them */
+	u32 intr;
+} codec_ask[] = {
+	{  489600,  286000,  286000, 127000 },
+	{  979200,  676000,  845000, 200000 },
+	{ 1468800, 1144000, 1144000, 336000 },
+	{ 1958400, 1144000, 1716000, 690000 },
+	{ U32_MAX, 1716000, 1716000, 690000 },
+};
+
+/*
+ * The camera, or a codec whose load is not known: the fastest.  A codec alone:
+ * its table.  others_running() names the first that runs, the codec last.
+ */
 static void blocks_ask(struct busfreq *bf)
 {
-	u32 khz = others_running(bf) ? ASK_FASTEST : 0;
+	const char *who = others_running(bf);
+	u32 mif = who ? ASK_FASTEST : 0, intr = mif;
+	int i;
 
-	ask_set(ASK_BLOCKS, khz, khz);
+	if (who == others_pd[OTHERS_CODEC] && bf->codec_blocks) {
+		for (i = 0; bf->codec_blocks > codec_ask[i].blocks; i++)
+			;
+		mif = bf->codec_encodes ? codec_ask[i].enc_mif : codec_ask[i].mif;
+		intr = codec_ask[i].intr;
+	}
+	ask_set(ASK_BLOCKS, mif, intr);
 }
 
 /* Whenever one of the conditions may have become true.  With the lock held */
@@ -1601,6 +1629,23 @@ void exynos8890_busfreq_gpu_power(bool on)
 	gpu_on = on;
 	gpu_ask();
 }
+
+void exynos8890_busfreq_codec(unsigned int blocks, bool encodes)
+{
+	/* With the store at the end of the probe */
+	struct busfreq *bf = smp_load_acquire(&busfreq);
+
+	if (!bf)
+		return;
+	guard(mutex)(&bf->lock);
+	bf->codec_blocks = blocks;
+	bf->codec_encodes = encodes;
+	if (bf->follow) {
+		blocks_ask(bf);
+		auto_step(bf);
+	}
+}
+EXPORT_SYMBOL_GPL(exynos8890_busfreq_codec);
 
 /* In the thread of the governor */
 static int busfreq_cpu(struct notifier_block *nb, unsigned long event, void *v)
@@ -1871,6 +1916,8 @@ static int auto_show(struct seq_file *s, void *unused)
 		seq_putc(s, '\n');
 	}
 	seq_printf(s, "GPU %u MHz, %s\n", mhz, power ? "on" : "off");
+	seq_printf(s, "codec %u blocks a second%s\n", bf->codec_blocks,
+		   bf->codec_encodes ? ", encodes" : "");
 	for (i = 0; i < ARRAY_SIZE(all); i++) {
 		struct busfreq_domain *d = all[i];
 
@@ -2171,7 +2218,7 @@ static int guard_notify(struct notifier_block *nb, unsigned long event, void *v)
 {
 	struct busfreq_guard *g = container_of(nb, struct busfreq_guard, nb);
 	struct busfreq *bf = g->bf;
-	int i = g - bf->guard, ret = 0;
+	int i = g - bf->guard, ret = 0, uv;
 
 	if (event != GENPD_NOTIFY_PRE_ON && event != GENPD_NOTIFY_OFF)
 		return NOTIFY_DONE;
@@ -2188,6 +2235,15 @@ static int guard_notify(struct notifier_block *nb, unsigned long event, void *v)
 	if (bf->follow) {
 		blocks_ask(bf);
 		auto_step(bf);
+	}
+	/*
+	 * With a load of the codec that is known the bus may be slow already.
+	 * Then no change of the level follows that takes the voltage back.
+	 */
+	if (bf->follow && event == GENPD_NOTIFY_OFF && bf->codec_blocks) {
+		uv = level_uv(bf, &bf->intr, bf->intr.lv);
+		if (uv != bf->intr.uv)
+			domain_set_uv(bf, &bf->intr, uv);
 	}
 	return notifier_from_errno(ret);
 }
