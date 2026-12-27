@@ -23,8 +23,10 @@
 #include <linux/pm.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/buffer.h>
+#include <linux/iio/buffer_impl.h>
 #include <linux/iio/kfifo_buf.h>
 
 #define MAX30102_DRV_NAME	"max30102"
@@ -32,6 +34,7 @@
 
 /* what comes out at 400 samples/s, averaged over 4 */
 #define MAX30102_SAMPLE_RATE	100
+#define MAX30102_MAX_DROPPED	(10 * MAX30102_SAMPLE_RATE)
 
 enum max30102_chip_id {
 	max30102,
@@ -125,6 +128,8 @@ struct max30102_data {
 	enum max30102_chip_id chip_id;
 	struct regulator *supplies[ARRAY_SIZE(max30102_supplies)];
 	bool active;		/* powered for the buffer, interrupt on */
+	unsigned int dropped;	/* samples in a row the full buffer refused */
+	struct work_struct stop_work;
 
 	u8 buffer[12];
 	__be32 processed_buffer[3]; /* 3 x 18-bit (padded to 32-bits) */
@@ -375,15 +380,29 @@ static int max30102_read_measurement(struct max30102_data *data,
 	       0 : -EINVAL;
 }
 
+static void max30102_stop_work(struct work_struct *work)
+{
+	struct max30102_data *data =
+		container_of(work, struct max30102_data, stop_work);
+
+	iio_update_buffers(data->indio_dev, NULL, data->indio_dev->buffer);
+}
+
+static void max30102_give_up(struct max30102_data *data, const char *why)
+{
+	dev_err(&data->client->dev, "%s, switching off\n", why);
+	queue_work(system_freezable_wq, &data->stop_work);
+}
+
 static irqreturn_t max30102_interrupt_handler(int irq, void *private)
 {
 	struct iio_dev *indio_dev = private;
 	struct max30102_data *data = iio_priv(indio_dev);
 	unsigned int measurements;
-	int ret, cnt;
+	int ret = 0, cnt;
 
 	cnt = max30102_fifo_count(data);
-	if (cnt <= 0)
+	if (!cnt)
 		return IRQ_HANDLED;
 
 	measurements = bitmap_weight(indio_dev->active_scan_mask,
@@ -391,16 +410,26 @@ static irqreturn_t max30102_interrupt_handler(int irq, void *private)
 
 	mutex_lock(&data->lock);
 
-	while (cnt || (cnt = max30102_fifo_count(data)) > 0) {
+	while (cnt > 0) {
 		ret = max30102_read_measurement(data, measurements);
 		if (ret)
 			break;
 
-		iio_push_to_buffers(data->indio_dev, data->processed_buffer);
-		cnt--;
+		/* infrared: nobody would see that a dead reader left it on */
+		if (!iio_push_to_buffers(data->indio_dev, data->processed_buffer))
+			data->dropped = 0;
+		else if (++data->dropped == MAX30102_MAX_DROPPED)
+			max30102_give_up(data, "nobody reads the buffer");
+
+		if (!--cnt)
+			cnt = max30102_fifo_count(data);
 	}
 
 	mutex_unlock(&data->lock);
+
+	/* the line stays low or the FIFO full: no further interrupt */
+	if (cnt < 0 || ret)
+		max30102_give_up(data, "cannot read the chip");
 
 	return IRQ_HANDLED;
 }
@@ -525,6 +554,7 @@ static int max30102_buffer_preenable(struct iio_dev *indio_dev)
 		return ret;
 	}
 
+	data->dropped = 0;
 	data->active = true;
 	enable_irq(data->client->irq);
 
@@ -673,6 +703,7 @@ static int max30102_probe(struct i2c_client *client)
 	data->chip_id = id->driver_data;
 
 	mutex_init(&data->lock);
+	INIT_WORK(&data->stop_work, max30102_stop_work);
 	i2c_set_clientdata(client, indio_dev);
 
 	switch (data->chip_id) {
@@ -732,9 +763,11 @@ static int max30102_probe(struct i2c_client *client)
 static void max30102_remove(struct i2c_client *client)
 {
 	struct iio_dev *indio_dev = i2c_get_clientdata(client);
+	struct max30102_data *data = iio_priv(indio_dev);
 
 	/* stops the measurement and switches the supplies off */
 	iio_device_unregister(indio_dev);
+	cancel_work_sync(&data->stop_work);
 }
 
 static int max30102_suspend(struct device *dev)
