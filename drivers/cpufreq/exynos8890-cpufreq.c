@@ -59,6 +59,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/soc/samsung/exynos8890-busfreq.h>
 #include <linux/soc/samsung/exynos8890-ect.h>
 #include <linux/thermal.h>
 #include <linux/workqueue.h>
@@ -731,6 +732,8 @@ static void x8890_cold_fn(struct work_struct *work)
 		}
 		pr_info("cold-weather voltage offset %s\n", cold ? "on" : "off");
 	}
+	/* Each time: it may not have been there before */
+	exynos8890_busfreq_cold(cold);
 	/*
 	 * Freezable: the poll must not run between the suspend of the PMIC's
 	 * I2C bus and its resume. There the temperature cannot be read, which

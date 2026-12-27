@@ -25,6 +25,7 @@
 #include <linux/pinctrl/consumer.h>
 #include <linux/pm_wakeup.h>
 #include <linux/seq_file.h>
+#include <linux/soc/samsung/exynos8890-busfreq.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
 
@@ -49,6 +50,7 @@ static int decon_aod_link_up(struct decon_device *decon)
 	int ret, err;
 
 	pm_stay_awake(decon->dev);
+	exynos8890_busfreq_display_need(1);
 	decon->aod.link_ups++;
 
 	if (decon->pinctrl && decon->decon_te_on &&

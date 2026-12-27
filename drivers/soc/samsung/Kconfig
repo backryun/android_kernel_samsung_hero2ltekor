@@ -44,7 +44,7 @@ config EXYNOS8890_BTS
 	  or voltage.
 
 config EXYNOS8890_BUSFREQ
-	bool "Exynos 8890 memory and bus speed, set by hand"
+	bool "Exynos 8890 memory and bus speed"
 	depends on EXYNOS8890_ECT && EXYNOS_ARM64_COMMON_CLK
 	depends on REGULATOR && MFD_SEC_CORE && EXYNOS_PM_DOMAINS
 	depends on DEBUG_FS
@@ -54,8 +54,10 @@ config EXYNOS8890_BUSFREQ
 	  with the levels of the boot loader's table for this unit.  A level
 	  can also be chosen there, as Samsung's kernel does it, while
 	  /sys/module/exynos8890_busfreq/parameters/on is Y.  It is N by
-	  default, and then nothing is written to the hardware.  Nothing
-	  changes the speed by itself.
+	  default, and then nothing is written to the hardware.  With the
+	  parameter auto next to it, also N by default, the speed follows
+	  what the CPUs, the GPU, the display, the video codec and the camera
+	  need.
 
 config EXYNOS8890_ECT
 	bool "Exynos 8890 ECT and ASV fuse reader (read-only)"
