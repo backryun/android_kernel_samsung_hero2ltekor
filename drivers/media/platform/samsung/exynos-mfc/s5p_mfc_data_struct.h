@@ -341,6 +341,8 @@ struct s5p_mfc_dev {
 	struct workqueue_struct *sched_wq;
 	struct work_struct sched_work;
 
+	struct list_head qos_queue;	/* streams that run, under mfc_mutex */
+
 	int id;
 	atomic_t clk_ref;
 	int fw_size;
@@ -961,6 +963,7 @@ struct s5p_mfc_ctx {
 	int is_dpb_realloc;
 	enum mfc_dec_wait_state wait_state;
 
+	struct list_head qos_list;
 	int qos_ratio;
 	int framerate;
 	int last_framerate;

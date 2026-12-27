@@ -2919,6 +2919,7 @@ static int s5p_mfc_probe(struct platform_device *pdev)
 	atomic_set(&dev->watchdog_cnt, 0);
 	atomic_set(&dev->watchdog_run, 0);
 	timer_setup(&dev->watchdog_timer, s5p_mfc_watchdog, 0);
+	INIT_LIST_HEAD(&dev->qos_queue);
 
 	/* HERO2: the "allocator context" of the driver's own buffers */
 	dev->alloc_ctx = dev;

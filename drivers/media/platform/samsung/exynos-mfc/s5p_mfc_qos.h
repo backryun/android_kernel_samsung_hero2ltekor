@@ -15,7 +15,7 @@
 
 #include "s5p_mfc_common.h"
 
-#define s5p_mfc_qos_on(ctx)	do {} while (0)
-#define s5p_mfc_qos_off(ctx)	do {} while (0)
+void s5p_mfc_qos_on(struct s5p_mfc_ctx *ctx);
+void s5p_mfc_qos_off(struct s5p_mfc_ctx *ctx);
 
 #endif /* __S5P_MFC_QOS_H */

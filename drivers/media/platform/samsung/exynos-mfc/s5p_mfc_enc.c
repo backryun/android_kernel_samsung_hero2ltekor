@@ -1986,8 +1986,6 @@ static int vidioc_qbuf(struct file *file, void *priv, struct v4l2_buffer *buf)
 			} else {
 				if (ctx->is_max_fps)
 					ctx->last_framerate = ENC_MAX_FPS;
-				else
-					ctx->last_framerate = ENC_DEFAULT_FPS;
 				mfc_debug(2, "fps set to %d\n", ctx->last_framerate);
 			}
 calc_again:
@@ -2039,13 +2037,19 @@ static int vidioc_streamon(struct file *file, void *priv,
 
 	mfc_debug_enter();
 	if (type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		/*
+		 * The rate of an earlier stream says nothing about this one.  The
+		 * first picture may start in vb2_streamon().
+		 */
+		ctx->framerate = 0;
+		s5p_mfc_qos_on(ctx);
 		ret = vb2_streamon(&ctx->vq_src, type);
-
 		if (!ret) {
 			ctx->frame_count = 0;
 			ctx->is_max_fps = 0;
 			ctx->avg_framerate = 0;
-			s5p_mfc_qos_on(ctx);
+		} else {
+			s5p_mfc_qos_off(ctx);
 		}
 	} else {
 		ret = vb2_streamon(&ctx->vq_dst, type);
@@ -3686,8 +3690,8 @@ int s5p_mfc_init_enc_ctx(struct s5p_mfc_ctx *ctx)
 	ctx->src_queue_cnt_nal_q = 0;
 	ctx->dst_queue_cnt_nal_q = 0;
 
-	ctx->framerate = ENC_DEFAULT_FPS;
 	ctx->qos_ratio = 100;
+	INIT_LIST_HEAD(&ctx->qos_list);
 
 	for (i = 0; i < MFC_MAX_BUFFERS; i++) {
 		INIT_LIST_HEAD(&ctx->src_ctrls[i]);

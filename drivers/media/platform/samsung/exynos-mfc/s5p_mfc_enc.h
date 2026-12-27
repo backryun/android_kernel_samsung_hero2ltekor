@@ -16,7 +16,6 @@
 #include "s5p_mfc_common.h"
 
 #define ENC_HIGH_FPS	(70000)
-#define ENC_DEFAULT_FPS	(30000)
 #define ENC_MAX_FPS	(120000)
 #define ENC_AVG_FRAMES	(10)
 
