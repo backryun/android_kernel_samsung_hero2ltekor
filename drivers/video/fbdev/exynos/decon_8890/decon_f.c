@@ -50,7 +50,8 @@ irqreturn_t decon_f_irq_handler(int irq, void *dev_data)
 	u32 irq_sts_reg;
 
 	spin_lock(&decon->slock);
-	if (decon->state == DECON_STATE_OFF)
+	if (decon->state == DECON_STATE_OFF ||
+	    decon->state == DECON_STATE_DOZE_SUSPEND)
 		goto irq_end;
 
 	irq_sts_reg = decon_reg_get_interrupt_and_clear(decon->id);

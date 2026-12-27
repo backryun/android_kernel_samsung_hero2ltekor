@@ -370,7 +370,7 @@ static int low_level_set_brightness(struct dsim_device *dsim ,int force)
 	struct panel_private *panel = &dsim->priv;
 
 	if( panel->curr_alpm_mode != ALPM_OFF ) {
-		dsim_err( "%s : return by alpm\n", __func__ );
+		dsim_dbg("%s : return by alpm\n", __func__);
 		return 0;
 	}
 #endif

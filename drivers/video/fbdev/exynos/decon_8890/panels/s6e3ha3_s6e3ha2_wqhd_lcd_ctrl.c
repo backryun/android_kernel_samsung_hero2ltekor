@@ -3261,221 +3261,12 @@ init_exit:
 	return ret;
 }
 
-
-#ifdef CONFIG_LCD_DOZE_MODE
-#if 0
-static int s6e3ha3_wqhd_commonn_init(struct dsim_device *dsim)
-{
-	int ret = 0;
-
-	msleep(5);
-	/* 7. Sleep Out(11h) */
-	ret = dsim_write_hl_data(dsim, SEQ_SLEEP_OUT, ARRAY_SIZE(SEQ_SLEEP_OUT));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_SLEEP_OUT\n", __func__);
-		goto init_exit;
-	}
-	msleep(5);
-
-	ret = dsim_write_hl_data(dsim, S6E3HA3_SEQ_4LANE_MIC, ARRAY_SIZE(S6E3HA3_SEQ_4LANE_MIC));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : S6E3HA3_SEQ_MIC\n", __func__);
-		goto init_exit;
-	}
-
-	ret = dsim_write_hl_data(dsim, S6E3HA3_SEQ_MIC, ARRAY_SIZE(S6E3HA3_SEQ_MIC));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : S6E3HA3_SEQ_MIC\n", __func__);
-		goto init_exit;
-	}
-
-	/* Common Setting */
-	ret = dsim_write_hl_data(dsim, S6E3HA3_SEQ_TE_RISING_TIMING, ARRAY_SIZE(S6E3HA3_SEQ_TE_RISING_TIMING));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TE_ON\n", __func__);
-		goto init_exit;
-	}
-
-	ret = dsim_write_hl_data(dsim, S6E3HA3_SEQ_TE_ON, ARRAY_SIZE(S6E3HA3_SEQ_TE_ON));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TE_ON\n", __func__);
-		goto init_exit;
-	}
-
-	ret = dsim_write_hl_data(dsim, S6E3HA3_SEQ_TSP_TE, ARRAY_SIZE(S6E3HA3_SEQ_TSP_TE));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TSP_TE\n", __func__);
-		goto init_exit;
-	}
-
-	ret = dsim_write_hl_data(dsim, S6E3HA3_SEQ_PCD, ARRAY_SIZE(S6E3HA3_SEQ_PCD));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : S6E3HA3_SEQ_PCD\n", __func__);
-		goto init_exit;
-	}
-
-	ret = dsim_write_hl_data(dsim, S6E3HA3_SEQ_ERR_FG, ARRAY_SIZE(S6E3HA3_SEQ_ERR_FG));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : S6E3HA3_SEQ_PCD\n", __func__);
-		goto init_exit;
-	}
-
-	ret = dsim_write_hl_data(dsim, S6E3HA3_SEQ_PENTILE_SETTING, ARRAY_SIZE(S6E3HA3_SEQ_PENTILE_SETTING));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : S6E3HA3_SEQ_PCD\n", __func__);
-		goto init_exit;
-	}
-
-init_exit:
-	return ret;
-}
-#endif
-
-int s6e3ha3_wqhd_setalpm(struct dsim_device *dsim, int mode)
-{
-	int ret = 0;
-	//struct panel_private *priv = &(dsim->priv);
-
-	switch(mode) {
-		case ALPM_ON_2NIT:
-			dsim_write_hl_data(dsim, SEQ_SELECT_ALPM_HA3, ARRAY_SIZE(SEQ_SELECT_ALPM_HA3));
-			dsim_write_hl_data(dsim, SEQ_2NIT_MODE_ON, ARRAY_SIZE(SEQ_2NIT_MODE_ON));
-			dsim_info("%s : ALPM_ON_2NIT !\n", __func__);
-			break;
-		case HLPM_ON_2NIT:
-			dsim_write_hl_data(dsim, SEQ_SELECT_HLPM_HA3, ARRAY_SIZE(SEQ_SELECT_HLPM_HA3));
-			dsim_write_hl_data(dsim, SEQ_2NIT_MODE_ON, ARRAY_SIZE(SEQ_2NIT_MODE_ON));
-			dsim_info("%s : HLPM_ON_2NIT !\n", __func__);
-			break;
-		case ALPM_ON_40NIT:
-			dsim_write_hl_data(dsim, SEQ_SELECT_ALPM_HA3, ARRAY_SIZE(SEQ_SELECT_ALPM_HA3));
-			dsim_write_hl_data(dsim, SEQ_40NIT_MODE_ON, ARRAY_SIZE(SEQ_40NIT_MODE_ON));
-			dsim_info("%s : ALPM_ON_40NIT !\n", __func__);
-			break;
-		case HLPM_ON_40NIT :
-			dsim_write_hl_data(dsim, SEQ_SELECT_HLPM_HA3, ARRAY_SIZE(SEQ_SELECT_HLPM_HA3));
-			dsim_write_hl_data(dsim, SEQ_40NIT_MODE_ON, ARRAY_SIZE(SEQ_40NIT_MODE_ON));
-			dsim_info("%s : HLPM_ON_40NIT !\n", __func__);
-			break;
-
-		default:
-			dsim_info("%s: input is out of range : %d \n", __func__, mode);
-			goto exit_setalpm;
-	}
-
-	dsim_write_hl_data(dsim, HF4_A3_IRC_off, ARRAY_SIZE(HF4_A3_IRC_off));
-	dsim_write_hl_data(dsim, SEQ_GAMMA_UPDATE, ARRAY_SIZE(SEQ_GAMMA_UPDATE));
-	dsim_write_hl_data(dsim, SEQ_GAMMA_UPDATE_L, ARRAY_SIZE(SEQ_GAMMA_UPDATE_L));
-
-	return ret;
-
-exit_setalpm:
-	return ret;
-
-}
-
-
-
-
-static int s6e3ha3_wqhd_enteralpm(struct dsim_device *dsim)
-{
-	int ret = 0;
-	struct panel_private *panel = &dsim->priv;
-
-	dsim_info("%s was called\n", __func__);
-
-	if (panel->state == PANEL_STATE_SUSPENED) {
-		dsim_err("ERR:%s:panel is not active\n", __func__);
-		return ret;
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_ON_F0, ARRAY_SIZE(SEQ_TEST_KEY_ON_F0));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_ON_F0\n", __func__);
-	}
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_ON_FC, ARRAY_SIZE(SEQ_TEST_KEY_ON_FC));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_ON_FC\n", __func__);
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_DISPLAY_OFF, ARRAY_SIZE(SEQ_DISPLAY_OFF));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_DISPLAY_OFF\n", __func__);
-	}
-
-	ret = s6e3ha3_wqhd_setalpm(dsim, panel->alpm_mode);
-	if (ret < 0) {
-		dsim_err("%s : failed to set alpm\n", __func__);
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_OFF_F0, ARRAY_SIZE(SEQ_TEST_KEY_OFF_F0));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_OFF_F0\n", __func__);
-	}
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_OFF_FC, ARRAY_SIZE(SEQ_TEST_KEY_OFF_FC));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_OFF_FC\n", __func__);
-	}
-
-	return ret;
-}
-
-static int s6e3ha3_wqhd_exitalpm(struct dsim_device *dsim)
-{
-	int ret = 0;
-	struct panel_private *panel = &dsim->priv;
-
-	dsim_info("%s was called\n", __func__);
-
-	if (panel->state == PANEL_STATE_SUSPENED) {
-		dsim_err("ERR:%s:panel is not active\n", __func__);
-		return ret;
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_DISPLAY_OFF, ARRAY_SIZE(SEQ_DISPLAY_ON));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : DISPLAY_ON\n", __func__);
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_ON_F0, ARRAY_SIZE(SEQ_TEST_KEY_ON_F0));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_ON_F0\n", __func__);
-	}
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_ON_FC, ARRAY_SIZE(SEQ_TEST_KEY_ON_FC));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_ON_FC\n", __func__);
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_NORMAL_MODE_ON, ARRAY_SIZE(SEQ_NORMAL_MODE_ON));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_NORMAL_MODE_ON\n", __func__);
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_OFF_F0, ARRAY_SIZE(SEQ_TEST_KEY_OFF_F0));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_OFF_F0\n", __func__);
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_OFF_FC, ARRAY_SIZE(SEQ_TEST_KEY_OFF_FC));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_OFF_FC\n", __func__);
-	}
-
-	return ret;
-}
-
-#endif
-
 struct dsim_panel_ops s6e3ha3_panel_ops = {
 	.probe = s6e3ha3_wqhd_probe,
 	.displayon = s6e3ha3_wqhd_displayon,
 	.exit = s6e3ha3_wqhd_exit,
 	.init = s6e3ha3_wqhd_init,
 	.dump = s6e3ha3_wqhd_dump,
-#ifdef CONFIG_LCD_DOZE_MODE
-	.enteralpm = s6e3ha3_wqhd_enteralpm,
-	.exitalpm = s6e3ha3_wqhd_exitalpm,
-#endif
 #ifdef CONFIG_FB_DSU
 	.dsu_cmd = s6e3ha3_wqhd_dsu_command,
 #endif
@@ -4260,236 +4051,48 @@ init_exit:
 }
 
 #ifdef CONFIG_LCD_DOZE_MODE
-
-#if 0
-static int s6e3hf4_wqhd_commonn_init(struct dsim_device *dsim)
-{
-	int ret = 0;
-	msleep(5);
-
-	ret = dsim_write_data(dsim, MIPI_DSI_DSC_PRA, S6E3HF4_SEQ_DSC_EN[0], S6E3HF4_SEQ_DSC_EN[1]);
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_DSC_EN\n", __func__);
-		goto init_exit;
-	}
-
-	ret = dsim_write_data(dsim, MIPI_DSI_DSC_PPS, (unsigned long)S6E3HF4_SEQ_PPS_SLICE4, ARRAY_SIZE(S6E3HF4_SEQ_PPS_SLICE4));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_PPS_SLICE4\n", __func__);
-		goto init_exit;
-	}
-
-	/* Sleep Out(11h) */
-	ret = dsim_write_hl_data(dsim, SEQ_SLEEP_OUT, ARRAY_SIZE(SEQ_SLEEP_OUT));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_SLEEP_OUT\n", __func__);
-		goto init_exit;
-	}
-	msleep(120);
-
-	/* Common Setting */
-	ret = dsim_write_hl_data(dsim, S6E3HF4_SEQ_TE_ON, ARRAY_SIZE(S6E3HF4_SEQ_TE_ON));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TE_ON\n", __func__);
-		goto init_exit;
-	}
-
-	ret = dsim_write_hl_data(dsim, S6E3HF4_SEQ_TSP_TE, ARRAY_SIZE(S6E3HF4_SEQ_TSP_TE));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TSP_TE\n", __func__);
-		goto init_exit;
-	}
-
-	ret = dsim_write_hl_data(dsim, S6E3HF4_SEQ_ERR_FG_SETTING, ARRAY_SIZE(S6E3HF4_SEQ_ERR_FG_SETTING));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_ERR_FG_SETTING\n", __func__);
-		goto init_exit;
-	}
-	ret = dsim_write_hl_data(dsim, S6E3HF4_SEQ_TE_START_SETTING, ARRAY_SIZE(S6E3HF4_SEQ_TE_START_SETTING));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TE_START_SETTING\n", __func__);
-		goto init_exit;
-	}
-	ret = dsim_write_hl_data(dsim, S6E3HF4_SEQ_FFC_SET, ARRAY_SIZE(S6E3HF4_SEQ_FFC_SET));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_FFC_SET\n", __func__);
-		goto init_exit;
-	}
-
-init_exit:
-	return ret;
-}
-#endif
-
-
-int s6e3hf4_wqhd_setalpm(struct dsim_device *dsim, int mode)
-{
-	int ret = 0;
-
-	struct panel_private *priv = &(dsim->priv);
-
-	switch(mode) {
-		case HLPM_ON_2NIT:
-			if (priv->panel_rev >= 5) {
-				dsim_write_hl_data(dsim, SEQ_SELECT_HLPM_2NIT_HF4, ARRAY_SIZE(SEQ_SELECT_HLPM_2NIT_HF4));
-				dsim_write_hl_data(dsim, SEQ_2NIT_MODE_ON, ARRAY_SIZE(SEQ_2NIT_MODE_ON));
-				dsim_write_hl_data(dsim, SEQ_MCLK_1SET_HF4, ARRAY_SIZE(SEQ_MCLK_1SET_HF4));
-			}
-			else {
-				dsim_write_hl_data(dsim, SEQ_SELECT_HLPM_2NIT_HF4, ARRAY_SIZE(SEQ_SELECT_HLPM_2NIT_HF4));
-				dsim_write_hl_data(dsim, SEQ_2NIT_MODE_ON, ARRAY_SIZE(SEQ_2NIT_MODE_ON));
-			}
-			pr_info("%s : HLPM_ON_2NIT !\n", __func__);
-			break;
-		case ALPM_ON_2NIT:
-			if (priv->panel_rev >= 5) {
-				dsim_write_hl_data(dsim, SEQ_SELECT_ALPM_2NIT_HF4, ARRAY_SIZE(SEQ_SELECT_ALPM_2NIT_HF4));
-				dsim_write_hl_data(dsim, SEQ_2NIT_MODE_ON, ARRAY_SIZE(SEQ_2NIT_MODE_ON));
-				dsim_write_hl_data(dsim, SEQ_MCLK_1SET_HF4, ARRAY_SIZE(SEQ_MCLK_1SET_HF4));
-			}
-			else {
-				dsim_write_hl_data(dsim, SEQ_SELECT_ALPM_2NIT_HF4, ARRAY_SIZE(SEQ_SELECT_ALPM_2NIT_HF4));
-				dsim_write_hl_data(dsim, SEQ_2NIT_MODE_ON, ARRAY_SIZE(SEQ_2NIT_MODE_ON));
-			}
-			pr_info("%s : ALPM_ON_2NIT !\n", __func__);
-			break;
-		case HLPM_ON_40NIT:
-			if (priv->panel_rev >= 5) {
-				//alpm_write_set(dsim, SEQ_HLPM_40NIT_ON_SET, ARRAY_SIZE(SEQ_HLPM_40NIT_ON_SET));
-				dsim_write_hl_data(dsim, SEQ_SELECT_HLPM_40NIT_HF4, ARRAY_SIZE(SEQ_SELECT_HLPM_40NIT_HF4));
-				dsim_write_hl_data(dsim, SEQ_40NIT_MODE_ON, ARRAY_SIZE(SEQ_40NIT_MODE_ON));
-				dsim_write_hl_data(dsim, SEQ_MCLK_1SET_HF4, ARRAY_SIZE(SEQ_MCLK_1SET_HF4));
-			}
-			else {
-				//alpm_write_set(dsim, SEQ_HLPM_40NIT_ON_SET_OLD, ARRAY_SIZE(SEQ_HLPM_40NIT_ON_SET_OLD));
-				dsim_write_hl_data(dsim, SEQ_SELECT_HLPM_2NIT_HF4, ARRAY_SIZE(SEQ_SELECT_HLPM_2NIT_HF4));
-				dsim_write_hl_data(dsim, SEQ_40NIT_MODE_ON, ARRAY_SIZE(SEQ_40NIT_MODE_ON));
-			}
-			pr_info("%s : HLPM_ON_40NIT !\n", __func__);
-			break;
-		case ALPM_ON_40NIT:
-			if (priv->alpm_support == SUPPORT_LOWHZALPM) {
-				dsim_write_hl_data(dsim, SEQ_2HZ_GPARA, ARRAY_SIZE(SEQ_2HZ_GPARA));
-				dsim_write_hl_data(dsim, SEQ_2HZ_SET, ARRAY_SIZE(SEQ_2HZ_SET));
-				dsim_write_hl_data(dsim, SEQ_AID_MOD_ON, ARRAY_SIZE(SEQ_AID_MOD_ON));
-				pr_info("%s : Low hz support !\n", __func__);
-			}
-			if (priv->panel_rev >= 5) {
-				//alpm_write_set(dsim, SEQ_ALPM_40NIT_ON_SET, ARRAY_SIZE(SEQ_ALPM_40NIT_ON_SET));
-				dsim_write_hl_data(dsim, SEQ_SELECT_ALPM_40NIT_HF4, ARRAY_SIZE(SEQ_SELECT_ALPM_40NIT_HF4));
-				dsim_write_hl_data(dsim, SEQ_40NIT_MODE_ON, ARRAY_SIZE(SEQ_40NIT_MODE_ON));
-				dsim_write_hl_data(dsim, SEQ_MCLK_1SET_HF4, ARRAY_SIZE(SEQ_MCLK_1SET_HF4));
-			}
-			else {
-				//alpm_write_set(dsim, SEQ_ALPM_40NIT_ON_SET_OLD, ARRAY_SIZE(SEQ_ALPM_40NIT_ON_SET_OLD));
-				dsim_write_hl_data(dsim, SEQ_SELECT_ALPM_2NIT_HF4, ARRAY_SIZE(SEQ_SELECT_ALPM_2NIT_HF4));
-				dsim_write_hl_data(dsim, SEQ_40NIT_MODE_ON, ARRAY_SIZE(SEQ_40NIT_MODE_ON));
-			}
-			pr_info("%s : ALPM_ON_40NIT !\n", __func__);
-			break;
-		default:
-			pr_info("%s: input is out of range : %d \n", __func__, mode);
-			break;
-	}
-	dsim_write_hl_data(dsim, HF4_A3_IRC_off, ARRAY_SIZE(HF4_A3_IRC_off));
-
-	dsim_write_hl_data(dsim, SEQ_GAMMA_UPDATE, ARRAY_SIZE(SEQ_GAMMA_UPDATE));
-	dsim_write_hl_data(dsim, SEQ_GAMMA_UPDATE_L, ARRAY_SIZE(SEQ_GAMMA_UPDATE_L));
-	return ret;
-
-}
-
-
-
+/*
+ * Low power mode for the always-on display: the bytes and the order of the
+ * stock kernel for panel revision 5 and later.  Leaves the display off;
+ * DISPLAY_ON follows when there is a picture.
+ */
 static int s6e3hf4_wqhd_enteralpm(struct dsim_device *dsim)
 {
-	int ret = 0;
-	struct panel_private *panel = &dsim->priv;
+	static const unsigned char * const select[] = {
+		[ALPM_ON_2NIT] = SEQ_SELECT_ALPM_2NIT_HF4,
+		[HLPM_ON_2NIT] = SEQ_SELECT_HLPM_2NIT_HF4,
+		[ALPM_ON_40NIT] = SEQ_SELECT_ALPM_40NIT_HF4,
+		[HLPM_ON_40NIT] = SEQ_SELECT_HLPM_40NIT_HF4,
+	};
+	unsigned int mode = dsim->priv.alpm_mode;
+	bool bright = mode == ALPM_ON_40NIT || mode == HLPM_ON_40NIT;
+	const struct {
+		const unsigned char *cmd;
+		u32 size;
+	} seq[] = {
+		{ SEQ_TEST_KEY_ON_F0, sizeof(SEQ_TEST_KEY_ON_F0) },
+		{ SEQ_TEST_KEY_ON_FC, sizeof(SEQ_TEST_KEY_ON_FC) },
+		{ SEQ_DISPLAY_OFF, sizeof(SEQ_DISPLAY_OFF) },
+		{ select[mode], sizeof(SEQ_SELECT_ALPM_2NIT_HF4) },
+		{ bright ? SEQ_40NIT_MODE_ON : SEQ_2NIT_MODE_ON,
+		  sizeof(SEQ_2NIT_MODE_ON) },
+		{ SEQ_MCLK_1SET_HF4, sizeof(SEQ_MCLK_1SET_HF4) },
+		{ HF4_A3_IRC_off, sizeof(HF4_A3_IRC_off) },
+		{ SEQ_GAMMA_UPDATE, sizeof(SEQ_GAMMA_UPDATE) },
+		{ SEQ_GAMMA_UPDATE_L, sizeof(SEQ_GAMMA_UPDATE_L) },
+		{ SEQ_TEST_KEY_OFF_F0, sizeof(SEQ_TEST_KEY_OFF_F0) },
+		{ SEQ_TEST_KEY_OFF_FC, sizeof(SEQ_TEST_KEY_OFF_FC) },
+	};
+	int i, ret;
 
-	dsim_info("%s was called\n", __func__);
-
-	if (panel->state == PANEL_STATE_SUSPENED) {
-		dsim_err("ERR:%s:panel is not active\n", __func__);
-		return ret;
+	for (i = 0; i < ARRAY_SIZE(seq); i++) {
+		ret = dsim_write_hl_data(dsim, seq[i].cmd, seq[i].size);
+		if (ret)
+			return ret;
 	}
 
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_ON_F0, ARRAY_SIZE(SEQ_TEST_KEY_ON_F0));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_ON_F0\n", __func__);
-	}
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_ON_FC, ARRAY_SIZE(SEQ_TEST_KEY_ON_FC));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_ON_FC\n", __func__);
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_DISPLAY_OFF, ARRAY_SIZE(SEQ_DISPLAY_OFF));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_DISPLAY_OFF\n", __func__);
-	}
-
-	ret = s6e3hf4_wqhd_setalpm(dsim, panel->alpm_mode);
-	if (ret < 0) {
-		dsim_err("%s : failed to set alpm\n", __func__);
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_OFF_F0, ARRAY_SIZE(SEQ_TEST_KEY_OFF_F0));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_OFF_F0\n", __func__);
-	}
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_OFF_FC, ARRAY_SIZE(SEQ_TEST_KEY_OFF_FC));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_OFF_FC\n", __func__);
-	}
-
-//exit_enteralpm:
-	return ret;
-}
-
-static int s6e3hf4_wqhd_exitalpm(struct dsim_device *dsim)
-{
-	int ret = 0;
-	struct panel_private *panel = &dsim->priv;
-
-	dsim_info("%s was called\n", __func__);
-
-	if (panel->state == PANEL_STATE_SUSPENED) {
-		dsim_err("ERR:%s:panel is not active\n", __func__);
-		return ret;
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_DISPLAY_OFF, ARRAY_SIZE(SEQ_DISPLAY_ON));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : DISPLAY_ON\n", __func__);
-	}
-
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_ON_F0, ARRAY_SIZE(SEQ_TEST_KEY_ON_F0));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_ON_F0\n", __func__);
-	}
-	ret = dsim_write_hl_data(dsim, SEQ_TEST_KEY_ON_FC, ARRAY_SIZE(SEQ_TEST_KEY_ON_FC));
-	if (ret < 0) {
-		dsim_err("%s : fail to write CMD : SEQ_TEST_KEY_ON_FC\n", __func__);
-	}
-
-	if (panel->panel_rev >= 5) {
-		//alpm_write_set(dsim, SEQ_NORMAL_MODE_ON_SET, ARRAY_SIZE(SEQ_NORMAL_MODE_ON_SET));
-		dsim_write_hl_data(dsim, SEQ_MCLK_3SET_HF4, ARRAY_SIZE(SEQ_MCLK_3SET_HF4));
-		dsim_write_hl_data(dsim, SEQ_NORMAL_MODE_ON, ARRAY_SIZE(SEQ_NORMAL_MODE_ON));
-	}
-	else {
-		//alpm_write_set(dsim, SEQ_NORMAL_MODE_ON_SET_OLD, ARRAY_SIZE(SEQ_NORMAL_MODE_ON_SET_OLD));
-		dsim_write_hl_data(dsim, SEQ_NORMAL_MODE_ON, ARRAY_SIZE(SEQ_NORMAL_MODE_ON));
-	}
-	if ((panel->alpm_support == SUPPORT_LOWHZALPM) && (panel->alpm_mode == ALPM_ON_40NIT)) {
-		dsim_write_hl_data(dsim, SEQ_AOD_LOWHZ_OFF, ARRAY_SIZE(SEQ_AOD_LOWHZ_OFF));
-		dsim_write_hl_data(dsim, SEQ_AID_MOD_OFF, ARRAY_SIZE(SEQ_AID_MOD_OFF));
-		pr_info("%s : Low hz support !\n", __func__);
-	}
-
-	dsim_write_hl_data(dsim, SEQ_TEST_KEY_OFF_F0, ARRAY_SIZE(SEQ_TEST_KEY_OFF_F0));
-	dsim_write_hl_data(dsim, SEQ_TEST_KEY_OFF_FC, ARRAY_SIZE(SEQ_TEST_KEY_OFF_FC));
-
-	return ret;
+	/* the last commands may still be in the FIFO */
+	return dsim_wait_for_cmd_done(dsim);
 }
 #endif
 
@@ -4501,7 +4104,6 @@ struct dsim_panel_ops s6e3hf4_panel_ops = {
 	.dump = s6e3hf4_wqhd_dump,
 #ifdef CONFIG_LCD_DOZE_MODE
 	.enteralpm = s6e3hf4_wqhd_enteralpm,
-	.exitalpm = s6e3hf4_wqhd_exitalpm,
 #endif
 #ifdef CONFIG_FB_DSU
 	.dsu_cmd = s6e3hf4_wqhd_dsu_command,

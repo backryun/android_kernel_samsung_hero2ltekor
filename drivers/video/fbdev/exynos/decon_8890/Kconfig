@@ -15,6 +15,7 @@ config EXYNOS_DECON_8890
 	select PANEL_S6E3HF4_WQHD
 	select PANEL_AID_DIMMING
 	select SUPPORT_CROSS_DOWNLOAD
+	select LCD_DOZE_MODE
 	help
 	  Samsung's display stack for the Exynos 8890 as used in the Galaxy
 	  S7 edge: the DECON_F display controller as a frame buffer device
@@ -47,6 +48,9 @@ config PANEL_AID_DIMMING
 	bool
 
 config SUPPORT_CROSS_DOWNLOAD
+	bool
+
+config LCD_DOZE_MODE
 	bool
 
 endif

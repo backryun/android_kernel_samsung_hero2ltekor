@@ -19,8 +19,9 @@
  *    there is no runtime PM;
  *  - GPIOs through descriptors: nothing is driven until the first panel
  *    power sequence;
- *  - not ported: ULPS/LPD, packet-go, partial update, DSU, doze/ALPM,
- *    ESD recovery, the command sysfs file.
+ *  - always-on display: see decon_aod.c;
+ *  - not ported: ULPS/LPD, packet-go, partial update, DSU, ESD recovery,
+ *    the command sysfs file.
 */
 
 #include <linux/module.h>
@@ -370,15 +371,19 @@ int dsim_read_data(struct dsim_device *dsim, u32 data_id,
 			rx_size = (rx_fifo & 0x00ffff00) >> 8;
 			dev_dbg(dsim->dev, "rx fifo : %8x, response : %x, rx_size : %d\n",
 					rx_fifo, rx_fifo & 0xff, rx_size);
-			/* Read data from RX packet payload */
+			/*
+			 * Read the whole payload, keep what fits: after a lost
+			 * packet this can be the answer to an earlier, longer
+			 * read.
+			 */
 			for (i = 0; i < rx_size >> 2; i++) {
 				rx_fifo = dsim_reg_get_rx_fifo(dsim->id);
-				for (j = 0; j < 4; j++)
+				for (j = 0; j < 4 && 4 * i + j < count; j++)
 					buf[(i*4)+j] = (u8)(rx_fifo >> (j * 8)) & 0xff;
 			}
 			if (rx_size % 4) {
 				rx_fifo = dsim_reg_get_rx_fifo(dsim->id);
-				for (j = 0; j < rx_size % 4; j++)
+				for (j = 0; j < rx_size % 4 && 4 * i + j < count; j++)
 					buf[4 * i + j] =
 						(u8)(rx_fifo >> (j * 8)) & 0xff;
 			}
@@ -693,6 +698,59 @@ static void dsim_phy_power(struct dsim_device *dsim, bool on)
 	dsim->phy_on = on;
 }
 
+/*
+ * The link, with or without a power-on and reset of the panel.  Between
+ * dsim_link_down() and dsim_link_up(dsim, false) a panel in low power mode
+ * shows what is in its memory: supplies and reset line are left alone.
+ * After an error the link still has to be taken down again.
+ */
+int dsim_link_up(struct dsim_device *dsim, bool panel_reset)
+{
+	int ret, lanes;
+
+	enable_irq(dsim->irq);
+
+	if (panel_reset)
+		dsim_set_panel_power(dsim, 1);
+
+	/* DPHY power on */
+	dsim_phy_power(dsim, true);
+
+	ret = dsim_reg_set_clocks(dsim->id, &dsim->clks_param.clks,
+				  &dsim->lcd_info.dphy_pms, 1);
+
+	lanes = dsim_reg_set_lanes(dsim->id, DSIM_LANE_CLOCK | dsim->data_lane, 1);
+
+	dsim_reg_init(dsim->id, &dsim->lcd_info, dsim->data_lane_cnt,
+			&dsim->clks_param.clks);
+
+	if (panel_reset)
+		dsim_reset_panel(dsim);
+
+	dsim_reg_start(dsim->id, &dsim->clks_param.clks, DSIM_LANE_CLOCK | dsim->data_lane);
+
+	dsim->state = DSIM_STATE_HSCLKEN;
+
+	if (!dsim->phy_on)
+		return -EIO;
+
+	return ret ? ret : lanes;
+}
+
+void dsim_link_down(struct dsim_device *dsim)
+{
+	/* Wait for current read & write CMDs. */
+	mutex_lock(&dsim_rd_wr_mutex);
+	timer_delete(&dsim->cmd_timer);
+	dsim->state = DSIM_STATE_SUSPEND;
+	mutex_unlock(&dsim_rd_wr_mutex);
+
+	dsim_reg_stop(dsim->id, DSIM_LANE_CLOCK | dsim->data_lane);
+	disable_irq(dsim->irq);
+
+	dsim_phy_power(dsim, false);
+}
+
 int dsim_enable(struct dsim_device *dsim)
 {
 	pr_info("%s ++\n", __func__);
@@ -700,25 +758,8 @@ int dsim_enable(struct dsim_device *dsim)
 	if (dsim->state == DSIM_STATE_HSCLKEN)
 		goto exit_dsim_enable;
 
-	enable_irq(dsim->irq);
-
-	dsim_set_panel_power(dsim, 1);
-
-	/* DPHY power on */
-	dsim_phy_power(dsim, true);
-
-	dsim_reg_set_clocks(dsim->id, &dsim->clks_param.clks, &dsim->lcd_info.dphy_pms, 1);
-
-	dsim_reg_set_lanes(dsim->id, DSIM_LANE_CLOCK | dsim->data_lane, 1);
-
-	dsim_reg_init(dsim->id, &dsim->lcd_info, dsim->data_lane_cnt,
-			&dsim->clks_param.clks);
-
-	dsim_reset_panel(dsim);
-
-	dsim_reg_start(dsim->id, &dsim->clks_param.clks, DSIM_LANE_CLOCK | dsim->data_lane);
-
-	dsim->state = DSIM_STATE_HSCLKEN;
+	/* as in stock, an error shows in the commands that follow */
+	dsim_link_up(dsim, true);
 
 	/*
 	 * Panel init commands only (SLEEP_OUT, DSC, TE...).  As in stock
@@ -741,16 +782,7 @@ int dsim_disable(struct dsim_device *dsim)
 
 	call_panel_ops(dsim, suspend, dsim);
 
-	/* Wait for current read & write CMDs. */
-	mutex_lock(&dsim_rd_wr_mutex);
-	timer_delete(&dsim->cmd_timer);
-	dsim->state = DSIM_STATE_SUSPEND;
-	mutex_unlock(&dsim_rd_wr_mutex);
-
-	dsim_reg_stop(dsim->id, DSIM_LANE_CLOCK | dsim->data_lane);
-	disable_irq(dsim->irq);
-
-	dsim_phy_power(dsim, false);
+	dsim_link_down(dsim);
 
 	dsim_set_panel_power(dsim, 0);
 

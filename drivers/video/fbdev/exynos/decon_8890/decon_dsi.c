@@ -166,7 +166,7 @@ int decon_pan_display(struct fb_var_screeninfo *var, struct fb_info *info)
 	 * pans, too), and not while the display is off: the next unblank
 	 * shows fb0 at the offset recorded above.
 	 */
-	if (decon->state == DECON_STATE_ON && decon->fb_refresh)
+	if (decon_is_on(decon) && decon->fb_refresh)
 		ret = decon_show_fb(decon, info);
 	else
 		decon_dbg("%s: decon%d state(%d), not shown\n",
@@ -210,6 +210,7 @@ static irqreturn_t decon_fb_isr_for_eint(int irq, void *dev_id)
 	}
 
 	decon->vsync_info.timestamp = timestamp;
+	decon->vsync_info.te_count++;
 	wake_up_interruptible_all(&decon->vsync_info.wait);
 
 	spin_unlock(&decon->slock);

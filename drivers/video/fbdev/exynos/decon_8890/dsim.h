@@ -84,14 +84,6 @@ enum dsim_state {
 	DSIM_STATE_SUSPEND	/* DSIM is suspend state */
 };
 
-#ifdef CONFIG_LCD_DOZE_MODE
-enum dsim_doze_mode {
-	DSIM_DOZE_STATE_NORMAL = 0,
-	DSIM_DOZE_STATE_DOZE,
-	DSIM_DOZE_STATE_SUSPEND,
-	DSIM_DOZE_STATE_DOZE_SUSPEND,
-};
-#endif
 struct dsim_resources {
 	struct clk *pclk;
 	struct clk *dphy_esc;
@@ -213,10 +205,9 @@ struct panel_private {
 	unsigned int 	alpm_support;	// 0 : unsupport, 1 : 30hz, 2 : 1hz
 	unsigned int	hlpm_support;	// 0 : unsupport, 1 : 30hz
 
-#ifdef CONFIG_LCD_DOZE_MODE
+	/* mode for the always-on display, and the one the panel is in (0: normal) */
 	unsigned int alpm_mode;
 	unsigned int curr_alpm_mode;
-#endif
 
 	int esd_disable;
 
@@ -247,10 +238,7 @@ struct dsim_panel_ops {
 	int	(*exit)(struct dsim_device *dsim);
 	int	(*init)(struct dsim_device *dsim);
 	int (*dump)(struct dsim_device *dsim);
-#ifdef CONFIG_LCD_DOZE_MODE
 	int (*enteralpm)(struct dsim_device *dsim);
-	int (*exitalpm)(struct dsim_device *dsim);
-#endif
 #ifdef CONFIG_FB_DSU
 	int (*dsu_cmd)(struct dsim_device *dsim);
 #endif
@@ -309,9 +297,6 @@ struct dsim_device {
 #ifdef CONFIG_LCD_ALPM
 	int 			alpm;
 #endif
-#ifdef CONFIG_LCD_DOZE_MODE
-	unsigned int dsim_doze;
-#endif
 #ifdef CONFIG_FB_DSU
 	int dsu_xres;
 	int dsu_yres;
@@ -346,10 +331,7 @@ struct mipi_dsim_lcd_driver {
 	int	(*displayon)(struct dsim_device *dsim);
 	int	(*resume)(struct dsim_device *dsim);
 	int	(*dump)(struct dsim_device *dsim);
-#ifdef CONFIG_LCD_DOZE_MODE
 	int (*enteralpm)(struct dsim_device *dsim);
-	int (*exitalpm)(struct dsim_device *dsim);
-#endif
 #ifdef CONFIG_FB_DSU
 	int (*dsu_cmd)(struct dsim_device *dsim);
 	int (*init)(struct dsim_device *dsim);
@@ -366,6 +348,9 @@ int dsim_wait_for_cmd_done(struct dsim_device *dsim);
 /* What the stock DECON reached through v4l2 sub-device calls */
 int dsim_enable(struct dsim_device *dsim);
 int dsim_disable(struct dsim_device *dsim);
+int dsim_link_up(struct dsim_device *dsim, bool panel_reset);
+void dsim_link_down(struct dsim_device *dsim);
+bool dsim_panel_has_alpm(struct dsim_device *dsim);
 void dsim_dump(struct dsim_device *dsim);
 
 #ifdef CONFIG_DECON_MIPI_DSI_PKTGO
@@ -450,10 +435,6 @@ u32 dsim_reg_get_xres(u32 id);
 
 #define DSIM_REQ_POWER_OFF		0
 #define DSIM_REQ_POWER_ON		1
-#ifdef CONFIG_LCD_DOZE_MODE
-#define DSIM_REQ_DOZE_MODE		2
-#define DSIM_REQ_DOZE_SUSPEND 	3
-#endif
 int dsim_write_hl_data(struct dsim_device *dsim, const u8 *cmd, u32 cmdSize);
 int dsim_read_hl_data(struct dsim_device *dsim, u8 addr, u32 size, u8 *buf);
 

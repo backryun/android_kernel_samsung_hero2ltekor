@@ -189,6 +189,7 @@ static int dsim_panel_probe(struct dsim_device *dsim)
 	panel->current_vint = 0;
 	panel->adaptive_control = ACL_OPR_MAX - 1;
 	panel->lux = -1;
+	panel->alpm_mode = HLPM_ON_2NIT;
 	panel->id[0] = panel->id[1] = panel->id[2] = 0xff;
 	dsim->glide_display_size = 0;
 
@@ -255,6 +256,7 @@ static int dsim_panel_displayon(struct dsim_device *dsim)
 				goto displayon_err;
 			}
 		}
+		panel->curr_alpm_mode = ALPM_OFF;
 		panel->state = PANEL_STATE_RESUMED;
 	}
 #ifdef CONFIG_LCD_HMT
@@ -284,7 +286,8 @@ static int dsim_panel_displayon(struct dsim_device *dsim)
 				goto displayon_err;
 			}
 		}
-		mdnie_display_on(dsim);
+		if (panel->curr_alpm_mode == ALPM_OFF)
+			mdnie_display_on(dsim);
 	}
 
 displayon_err:
@@ -359,86 +362,39 @@ static int dsim_panel_dump(struct dsim_device *dsim)
 
 	return ret;
 }
-#ifdef CONFIG_LCD_DOZE_MODE
+
+/* The low power sequences are known to be right for this one panel. */
+bool dsim_panel_has_alpm(struct dsim_device *dsim)
+{
+	static const unsigned char id[] = { 0x43, 0x50, 0x08 };
+	struct panel_private *panel = &dsim->priv;
+
+	return panel->ops->enteralpm && !memcmp(panel->id, id, sizeof(id));
+}
+
 static int dsim_panel_enteralpm(struct dsim_device *dsim)
 {
-	int ret = 0;
 	struct panel_private *panel = &dsim->priv;
+	int ret;
 
-	dsim_info("%s was called\n", __func__);
+	if (panel->state != PANEL_STATE_RESUMED)
+		return -EIO;
 
-	if (panel->alpm_support == 0) {
-		dsim_info("%s:this panel does not support doze mode\n", __func__);
-		return 0;
-	}
+	/* a new mDNIe mode is only noted until the next normal display-on */
+	mdnie_suspend(dsim);
 
-	if (panel->lcdConnected == PANEL_DISCONNECTED) {
-		dsim_err("%s : %d : panel was not connected\n", __func__, dsim->id);
-		return ret;
-	}
+	/*
+	 * panel->lock: brightness writes close the test keys the sequence
+	 * needs open, and are dropped from here on, also after an error,
+	 * until the panel has been reset and initialised again.
+	 */
+	mutex_lock(&panel->lock);
+	ret = panel->ops->enteralpm(dsim);
+	panel->curr_alpm_mode = panel->alpm_mode;
+	mutex_unlock(&panel->lock);
 
-	if (panel->state == PANEL_STATE_SUSPENED) {
-		if (panel->ops->init) {
-			ret = panel->ops->init(dsim);
-			if (ret) {
-				dsim_err("%s : failed to panel init\n", __func__);
-				return ret;
-			}
-		}
-		panel->state = PANEL_STATE_RESUMED;
-	}
-
-	if (panel->ops->enteralpm) {
-		ret = panel->ops->enteralpm(dsim);
-		if (ret) {
-			dsim_err("ERR:%s:failed to enter alpm \n", __func__);
-			return ret;
-		}
-		panel->curr_alpm_mode = panel->alpm_mode;
-	}
 	return ret;
 }
-
-static int dsim_panel_exitalpm(struct dsim_device *dsim)
-{
-	int ret = 0;
-	struct panel_private *panel = &dsim->priv;
-
-	dsim_info("%s was called\n", __func__);
-
-	if (panel->alpm_support == 0) {
-		dsim_info("%s:this panel does not support doze mode\n", __func__);
-		return 0;
-	}
-
-	if (panel->lcdConnected == PANEL_DISCONNECTED) {
-		dsim_err("%s : %d : panel was not connected\n", __func__, dsim->id);
-		return ret;
-	}
-
-	if (panel->state == PANEL_STATE_SUSPENED) {
-		if (panel->ops->init) {
-			ret = panel->ops->init(dsim);
-			if (ret) {
-				dsim_err("%s : failed to panel init\n", __func__);
-				return ret;
-			}
-		}
-		panel->state = PANEL_STATE_RESUMED;
-	}
-
-	if (panel->ops->enteralpm) {
-		ret = panel->ops->exitalpm(dsim);
-		if (ret) {
-			dsim_err("ERR:%s:failed to exit alpm \n", __func__);
-			return ret;
-		}
-	}
-
-	panel->curr_alpm_mode = ALPM_OFF;
-	return ret;
-}
-#endif
 
 static struct mipi_dsim_lcd_driver mipi_lcd_driver = {
 	.early_probe = dsim_panel_early_probe,
@@ -447,10 +403,7 @@ static struct mipi_dsim_lcd_driver mipi_lcd_driver = {
 	.suspend	= dsim_panel_suspend,
 	.resume		= dsim_panel_resume,
 	.dump		= dsim_panel_dump,
-#ifdef CONFIG_LCD_DOZE_MODE
-	.enteralpm = dsim_panel_enteralpm,
-	.exitalpm = dsim_panel_exitalpm,
-#endif
+	.enteralpm	= dsim_panel_enteralpm,
 #ifdef CONFIG_FB_DSU
 	.dsu_cmd = dsim_panel_dsu_cmd,
 	.init = dsim_panel_init,
