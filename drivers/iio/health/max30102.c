@@ -20,7 +20,9 @@
 #include <linux/i2c.h>
 #include <linux/mutex.h>
 #include <linux/mod_devicetable.h>
+#include <linux/pm.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/buffer.h>
 #include <linux/iio/kfifo_buf.h>
@@ -49,6 +51,8 @@ enum max3012_led_idx {
 #define MAX30102_REG_INT_STATUS_PPG_RDY		BIT(6)
 #define MAX30102_REG_INT_STATUS_FIFO_RDY	BIT(7)
 
+#define MAX30102_REG_INT_STATUS2			0x01
+
 #define MAX30102_REG_INT_ENABLE			0x02
 #define MAX30102_REG_INT_ENABLE_PROX_INT_EN	BIT(4)
 #define MAX30102_REG_INT_ENABLE_ALC_OVF_EN	BIT(5)
@@ -75,6 +79,7 @@ enum max3012_led_idx {
 #define MAX30102_REG_MODE_CONFIG_MODE_HR_SPO2	0x03 /* red + IR LED */
 #define MAX30102_REG_MODE_CONFIG_MODE_MULTI	0x07 /* multi-LED mode */
 #define MAX30102_REG_MODE_CONFIG_MODE_MASK	GENMASK(2, 0)
+#define MAX30102_REG_MODE_CONFIG_RESET		BIT(6)
 #define MAX30102_REG_MODE_CONFIG_PWR		BIT(7)
 
 #define MAX30102_REG_MODE_CONTROL_SLOT21	0x11 /* multi-LED control */
@@ -103,12 +108,23 @@ enum max3012_led_idx {
 #define MAX30102_REG_REV_ID			0xfe
 #define MAX30102_REG_PART_ID			0xff
 
+/* in the order of switching, on and off */
+static const struct {
+	const char *name;
+	int uV;
+} max30102_supplies[] = {
+	{ "vdd", 1800000 },
+	{ "vled", 3300000 },
+};
+
 struct max30102_data {
 	struct i2c_client *client;
 	struct iio_dev *indio_dev;
 	struct mutex lock;
 	struct regmap *regmap;
 	enum max30102_chip_id chip_id;
+	struct regulator *supplies[ARRAY_SIZE(max30102_supplies)];
+	bool active;		/* powered for the buffer, interrupt on */
 
 	u8 buffer[12];
 	__be32 processed_buffer[3]; /* 3 x 18-bit (padded to 32-bits) */
@@ -171,11 +187,82 @@ static const struct iio_chan_spec max30105_channels[] = {
 	},
 };
 
-static int max30102_set_power(struct max30102_data *data, bool en)
+static void max30102_supplies_off(struct max30102_data *data, int count)
 {
-	return regmap_update_bits(data->regmap, MAX30102_REG_MODE_CONFIG,
-				  MAX30102_REG_MODE_CONFIG_PWR,
-				  en ? 0 : MAX30102_REG_MODE_CONFIG_PWR);
+	int i, ret;
+
+	for (i = 0; i < count; i++) {
+		ret = regulator_disable(data->supplies[i]);
+		if (ret)
+			dev_err(&data->client->dev, "cannot switch off %s: %d\n",
+				max30102_supplies[i].name, ret);
+	}
+}
+
+static int max30102_check_chip(struct max30102_data *data)
+{
+	struct device *dev = &data->client->dev;
+	unsigned int part, rev, status;
+	int ret;
+
+	ret = regmap_read(data->regmap, MAX30102_REG_PART_ID, &part);
+	if (ret)
+		return ret;
+	ret = regmap_read(data->regmap, MAX30102_REG_REV_ID, &rev);
+	if (ret)
+		return ret;
+	if (part != MAX30102_PART_NUMBER) {
+		dev_err(dev, "unknown part %02x revision %02x\n", part, rev);
+		return -ENODEV;
+	}
+	dev_info_once(dev, "part %02x revision %02x\n", part, rev);
+
+	/* the supplies may not have dropped far enough since the last use */
+	ret = regmap_write(data->regmap, MAX30102_REG_MODE_CONFIG,
+			   MAX30102_REG_MODE_CONFIG_RESET);
+	if (ret)
+		return ret;
+
+	/* power-up pulls the interrupt line low until this is read */
+	ret = regmap_read(data->regmap, MAX30102_REG_INT_STATUS, &status);
+	if (ret)
+		return ret;
+	return regmap_read(data->regmap, MAX30102_REG_INT_STATUS2, &status);
+}
+
+/* probe leaves the chip without power, so the part is checked here */
+static int max30102_power_on(struct max30102_data *data)
+{
+	struct device *dev = &data->client->dev;
+	int i, uV, ret;
+
+	for (i = 0; i < ARRAY_SIZE(max30102_supplies); i++) {
+		uV = regulator_get_voltage(data->supplies[i]);
+		if (uV != max30102_supplies[i].uV) {
+			dev_err(dev, "%s reads %d uV, not %d uV: not switched on\n",
+				max30102_supplies[i].name, uV,
+				max30102_supplies[i].uV);
+			return uV < 0 ? uV : -EINVAL;
+		}
+	}
+
+	for (i = 0; i < ARRAY_SIZE(max30102_supplies); i++) {
+		ret = regulator_enable(data->supplies[i]);
+		if (ret)
+			goto err_off;
+	}
+	usleep_range(1000, 1100);
+
+	ret = max30102_check_chip(data);
+	if (ret)
+		goto err_off;
+
+	return 0;
+
+err_off:
+	dev_err(dev, "cannot start: %d\n", ret);
+	max30102_supplies_off(data, i);
+	return ret;
 }
 
 static int max30102_set_powermode(struct max30102_data *data, u8 mode, bool en)
@@ -235,11 +322,6 @@ static int max30102_buffer_predisable(struct iio_dev *indio_dev)
 	return max30102_set_powermode(data, MAX30102_REG_MODE_CONFIG_MODE_NONE,
 				      false);
 }
-
-static const struct iio_buffer_setup_ops max30102_buffer_setup_ops = {
-	.postenable = max30102_buffer_postenable,
-	.predisable = max30102_buffer_predisable,
-};
 
 static inline int max30102_fifo_count(struct max30102_data *data)
 {
@@ -428,6 +510,49 @@ static int max30102_chip_init(struct max30102_data *data)
 				 MAX30102_REG_INT_ENABLE_FIFO_EN);
 }
 
+static int max30102_buffer_preenable(struct iio_dev *indio_dev)
+{
+	struct max30102_data *data = iio_priv(indio_dev);
+	int ret;
+
+	ret = max30102_power_on(data);
+	if (ret)
+		return ret;
+
+	ret = max30102_chip_init(data);
+	if (ret) {
+		max30102_supplies_off(data, ARRAY_SIZE(max30102_supplies));
+		return ret;
+	}
+
+	data->active = true;
+	enable_irq(data->client->irq);
+
+	return 0;
+}
+
+static int max30102_buffer_postdisable(struct iio_dev *indio_dev)
+{
+	struct max30102_data *data = iio_priv(indio_dev);
+
+	/* already off if the resume failed */
+	if (!data->active)
+		return 0;
+
+	data->active = false;
+	disable_irq(data->client->irq);
+	max30102_supplies_off(data, ARRAY_SIZE(max30102_supplies));
+
+	return 0;
+}
+
+static const struct iio_buffer_setup_ops max30102_buffer_setup_ops = {
+	.preenable = max30102_buffer_preenable,
+	.postenable = max30102_buffer_postenable,
+	.predisable = max30102_buffer_predisable,
+	.postdisable = max30102_buffer_postdisable,
+};
+
 static int max30102_read_temp(struct max30102_data *data, int *val)
 {
 	int ret;
@@ -453,7 +578,7 @@ static int max30102_get_temp(struct max30102_data *data, int *val, bool en)
 	int ret;
 
 	if (en) {
-		ret = max30102_set_power(data, true);
+		ret = max30102_power_on(data);
 		if (ret)
 			return ret;
 	}
@@ -469,7 +594,7 @@ static int max30102_get_temp(struct max30102_data *data, int *val, bool en)
 
 out:
 	if (en)
-		max30102_set_power(data, false);
+		max30102_supplies_off(data, ARRAY_SIZE(max30102_supplies));
 
 	return ret;
 }
@@ -484,8 +609,8 @@ static int max30102_read_raw(struct iio_dev *indio_dev,
 	switch (mask) {
 	case IIO_CHAN_INFO_RAW:
 		/*
-		 * Temperature reading can only be acquired when not in
-		 * shutdown; leave shutdown briefly when buffer not running
+		 * Temperature reading can only be acquired with power;
+		 * switch it on briefly when buffer not running
 		 */
 any_mode_retry:
 		if (iio_device_claim_buffer_mode(indio_dev)) {
@@ -532,8 +657,7 @@ static int max30102_probe(struct i2c_client *client)
 	const struct i2c_device_id *id = i2c_client_get_device_id(client);
 	struct max30102_data *data;
 	struct iio_dev *indio_dev;
-	int ret;
-	unsigned int reg;
+	int i, ret;
 
 	indio_dev = devm_iio_device_alloc(&client->dev, sizeof(*data));
 	if (!indio_dev)
@@ -577,28 +701,15 @@ static int max30102_probe(struct i2c_client *client)
 		return PTR_ERR(data->regmap);
 	}
 
-	/* check part ID */
-	ret = regmap_read(data->regmap, MAX30102_REG_PART_ID, &reg);
-	if (ret)
-		return ret;
-	if (reg != MAX30102_PART_NUMBER)
-		return -ENODEV;
-
-	/* show revision ID */
-	ret = regmap_read(data->regmap, MAX30102_REG_REV_ID, &reg);
-	if (ret)
-		return ret;
-	dev_dbg(&client->dev, "max3010x revision %02x\n", reg);
-
-	/* clear mode setting, chip shutdown */
-	ret = max30102_set_powermode(data, MAX30102_REG_MODE_CONFIG_MODE_NONE,
-				     false);
-	if (ret)
-		return ret;
-
-	ret = max30102_chip_init(data);
-	if (ret)
-		return ret;
+	for (i = 0; i < ARRAY_SIZE(max30102_supplies); i++) {
+		data->supplies[i] = devm_regulator_get(&client->dev,
+						       max30102_supplies[i].name);
+		if (IS_ERR(data->supplies[i]))
+			return dev_err_probe(&client->dev,
+					     PTR_ERR(data->supplies[i]),
+					     "no %s supply\n",
+					     max30102_supplies[i].name);
+	}
 
 	if (client->irq <= 0) {
 		dev_err(&client->dev, "no valid irq defined\n");
@@ -607,7 +718,8 @@ static int max30102_probe(struct i2c_client *client)
 
 	ret = devm_request_threaded_irq(&client->dev, client->irq,
 					NULL, max30102_interrupt_handler,
-					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+					IRQF_TRIGGER_FALLING | IRQF_ONESHOT |
+					IRQF_NO_AUTOEN,
 					"max30102_irq", indio_dev);
 	if (ret) {
 		dev_err(&client->dev, "request irq (%d) failed\n", client->irq);
@@ -620,11 +732,45 @@ static int max30102_probe(struct i2c_client *client)
 static void max30102_remove(struct i2c_client *client)
 {
 	struct iio_dev *indio_dev = i2c_get_clientdata(client);
+
+	/* stops the measurement and switches the supplies off */
+	iio_device_unregister(indio_dev);
+}
+
+static int max30102_suspend(struct device *dev)
+{
+	struct iio_dev *indio_dev = dev_get_drvdata(dev);
 	struct max30102_data *data = iio_priv(indio_dev);
 
-	iio_device_unregister(indio_dev);
-	max30102_set_power(data, false);
+	if (data->active) {
+		max30102_buffer_predisable(indio_dev);
+		max30102_buffer_postdisable(indio_dev);
+	}
+
+	return 0;
 }
+
+static int max30102_resume(struct device *dev)
+{
+	struct iio_dev *indio_dev = dev_get_drvdata(dev);
+	int ret;
+
+	if (!iio_buffer_enabled(indio_dev))
+		return 0;
+
+	ret = max30102_buffer_preenable(indio_dev);
+	if (ret)
+		return ret;
+
+	ret = max30102_buffer_postenable(indio_dev);
+	if (ret)
+		max30102_buffer_postdisable(indio_dev);
+
+	return ret;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(max30102_pm_ops, max30102_suspend,
+				max30102_resume);
 
 static const struct i2c_device_id max30102_id[] = {
 	{ "max30101", max30105 },
@@ -646,9 +792,11 @@ static struct i2c_driver max30102_driver = {
 	.driver = {
 		.name	= MAX30102_DRV_NAME,
 		.of_match_table	= max30102_dt_ids,
+		.pm	= pm_sleep_ptr(&max30102_pm_ops),
 	},
 	.probe		= max30102_probe,
 	.remove		= max30102_remove,
+	.shutdown	= max30102_remove,
 	.id_table	= max30102_id,
 };
 module_i2c_driver(max30102_driver);
