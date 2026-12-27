@@ -46,15 +46,16 @@ config EXYNOS8890_BTS
 config EXYNOS8890_BUSFREQ
 	bool "Exynos 8890 memory and bus speed, set by hand"
 	depends on EXYNOS8890_ECT && EXYNOS_ARM64_COMMON_CLK
-	depends on REGULATOR && MFD_SEC_CORE
+	depends on REGULATOR && MFD_SEC_CORE && EXYNOS_PM_DOMAINS
 	depends on DEBUG_FS
 	help
 	  Shows the speed and voltage of the memory (MIF) and of the internal
 	  bus (INT) of the Exynos 8890 in debugfs under exynos8890-busfreq/,
-	  with the levels of the boot loader's table for this unit.  With
-	  exynos8890_busfreq.on=1 on the kernel command line a level can also
-	  be chosen there, as Samsung's kernel does it.  Nothing changes the
-	  speed by itself.
+	  with the levels of the boot loader's table for this unit.  A level
+	  can also be chosen there, as Samsung's kernel does it, while
+	  /sys/module/exynos8890_busfreq/parameters/on is Y.  It is N by
+	  default, and then nothing is written to the hardware.  Nothing
+	  changes the speed by itself.
 
 config EXYNOS8890_ECT
 	bool "Exynos 8890 ECT and ASV fuse reader (read-only)"
