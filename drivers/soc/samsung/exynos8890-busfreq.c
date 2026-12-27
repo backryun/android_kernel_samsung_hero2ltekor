@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Exynos 8890: speed of the memory (MIF) and of the internal bus (INT), set
- * by hand through debugfs.
+ * by hand through debugfs or, with the parameter "auto", by what the CPUs, the
+ * GPU, the display, the video codec and the camera need.
  *
  * The boot loader leaves both at their fastest level.  Each level is one row
  * of the ECT: multiplexers, dividers, PLLs and, for the memory, the settings
@@ -25,9 +26,11 @@
  */
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/cpufreq.h>
 #include <linux/debugfs.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/jiffies.h>
 #include <linux/ktime.h>
 #include <linux/mfd/samsung/s2mps16.h>
 #include <linux/mod_devicetable.h>
@@ -45,6 +48,7 @@
 #include <linux/soc/samsung/exynos8890-ect.h>
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
+#include <linux/workqueue.h>
 
 #define CMU_TOP			0x10570000
 #define CMU_CCORE		0x105b0000
@@ -178,6 +182,9 @@
 
 #define POLL_US			1000
 
+/* The automatic control makes at most this many steps in any second */
+#define MAX_STEPS		30
+
 /* Slowest INT level for each MIF level, int_min_table[] */
 static const u32 int_floor_khz[] = {
 	400000, 336000, 336000, 255000, 255000, 200000,
@@ -266,6 +273,14 @@ struct busfreq_domain {
 	int boot_uv, uv;
 	int cmos_uv;		/* MIF: for a change to or from a CMOS level */
 	u32 changes, fails, longest_us;
+
+	/* Automatic control, with ask_lock */
+	int want;		/* level for the requests of this moment */
+	int aim;		/* the last choice of auto_step() */
+	unsigned long until[ECT8890_MAX_LEVELS];	/* keep it so long */
+	/* What it has done, with the lock of struct busfreq */
+	u64 level_ns[ECT8890_MAX_LEVELS];
+	u32 level_steps[ECT8890_MAX_LEVELS];
 };
 
 struct busfreq_guard {
@@ -311,10 +326,19 @@ struct busfreq {
 	const char *stop;	/* why no change is made any more */
 	bool asleep;
 	const char *told;	/* reason that is in the log already */
-	struct notifier_block pm_nb, reboot_nb;
+	struct notifier_block pm_nb, reboot_nb, cpu_nb;
+
+	/* Automatic control */
+	bool follow;		/* it runs; changed with both locks held */
+	struct delayed_work work;
+	unsigned long step[MAX_STEPS];	/* times of the last ones */
+	unsigned int steps, most_steps;	/* most in one second */
+	ktime_t since;		/* level_ns counts up to here */
+	s64 display_us;		/* longest wait of the display */
 };
 
 static bool on;
+static bool automatic;		/* the parameter "auto" */
 
 /* ---- registers ----------------------------------------------------------- */
 
@@ -692,32 +716,6 @@ static const char *others_running(struct busfreq *bf)
 		if (bf->others_on & BIT(i) || rd(bf, others_status[i]) & 0xf)
 			return others_pd[i];
 	return NULL;
-}
-
-/*
- * A block of others_pd gets power: first give it the voltage its clocks may
- * need.  A level change that is under way is finished before.  An error here
- * keeps the block off.  When it goes off, the voltage waits for the next
- * change.
- */
-static int guard_notify(struct notifier_block *nb, unsigned long event, void *v)
-{
-	struct busfreq_guard *g = container_of(nb, struct busfreq_guard, nb);
-	struct busfreq *bf = g->bf;
-	int i = g - bf->guard, ret = 0;
-
-	if (event != GENPD_NOTIFY_PRE_ON && event != GENPD_NOTIFY_OFF)
-		return NOTIFY_DONE;
-
-	guard(mutex)(&bf->lock);
-	if (event == GENPD_NOTIFY_PRE_ON && bf->intr.uv < bf->intr.boot_uv)
-		ret = domain_set_uv(bf, &bf->intr, bf->intr.boot_uv);
-	/* Off also comes when switching it on has failed */
-	if (event == GENPD_NOTIFY_PRE_ON && !ret)
-		bf->others_on |= BIT(i);
-	else
-		bf->others_on &= ~BIT(i);
-	return notifier_from_errno(ret);
 }
 
 /* Voltage for a level: the boot loader's, or with volt=1 the table's */
@@ -1231,23 +1229,23 @@ static int volt_set(struct busfreq *bf, bool volt)
 	return ret;
 }
 
+static int levels_home(struct busfreq *bf)
+{
+	return domain_change(bf, &bf->mif, bf->mif.boot_lv) ?:
+	       domain_change(bf, &bf->intr, bf->intr.boot_lv);
+}
+
 /* Back to the boot loader's levels and voltages */
 static int busfreq_home(struct busfreq *bf)
 {
-	int ret;
-
 	bf->volt_asked = false;
 	if (!bf->stop && !bf->volt && bf->mif.lv == bf->mif.boot_lv &&
 	    bf->intr.lv == bf->intr.boot_lv)
 		return 0;
 	if (refusal(bf))
 		return -EIO;
-	ret = domain_change(bf, &bf->mif, bf->mif.boot_lv);
-	ret = ret ?: domain_change(bf, &bf->intr, bf->intr.boot_lv);
-	return ret ?: volt_set(bf, false);
+	return levels_home(bf) ?: volt_set(bf, false);
 }
-
-/* ---- debugfs --------------------------------------------------------------------- */
 
 static int refused(struct busfreq *bf)
 {
@@ -1261,6 +1259,348 @@ static int refused(struct busfreq *bf)
 	return -EPERM;
 }
 
+/* ---- automatic control ------------------------------------------------------------- */
+
+/*
+ * As in Samsung's kernel no load is measured.  Each user of the memory asks
+ * for a lowest speed, the highest request wins.
+ *
+ * Up at once: the display and the power domains wait for it, because a picture
+ * or a frame of the camera is lost without it.  The CPUs and the GPU only leave
+ * their request, in contexts that must not wait, and a work serves it.
+ *
+ * Down only when nobody has asked for a level for hold_ms.  A change stops the
+ * whole memory for a moment, and frames, videos and the polls of the GPU's
+ * governor come every 16 to 42 ms: with 100 ms a load that repeats ten times a
+ * second or more is served without a change in between.
+ */
+static unsigned int hold_ms = 100;
+module_param(hold_ms, uint, 0600);
+MODULE_PARM_DESC(hold_ms, "Automatic control: time without a request before the speed goes down (default 100)");
+
+enum { ASK_LITTLE, ASK_BIG, ASK_GPU, ASK_DISPLAY, ASK_BLOCKS, ASK_AWAKE };
+
+#define ASK_FASTEST		U32_MAX
+
+/* Protects the requests and follow, want, aim and until */
+static DEFINE_SPINLOCK(ask_lock);
+
+/* Lowest speeds in kHz, kept also while nothing acts on them */
+static struct busfreq_ask {
+	const char *name;
+	u32 mif, intr;
+} ask[] = {
+	/* Until the first change of their speed is seen */
+	[ASK_LITTLE]	= { "little cores", ASK_FASTEST },
+	[ASK_BIG]	= { "big cores", ASK_FASTEST },
+	[ASK_GPU]	= { "GPU" },
+	/* The boot loader has left it on */
+	[ASK_DISPLAY]	= { "display", 676000, 200000 },
+	[ASK_BLOCKS]	= { "codec, camera" },
+	/*
+	 * Always: 546 MHz is what Samsung's kernel takes for two sound streams,
+	 * 255 MHz what it takes for storage, USB and Wi-Fi.
+	 */
+	[ASK_AWAKE]	= { "awake", 546000, 255000 },
+};
+
+/*
+ * With the GPU at 650 MHz or more Samsung's kernel keeps the memory at 1539 MHz
+ * or less.  Here that holds for the requests of the CPUs and the GPU.
+ */
+#define GPU_CAP_MHZ		650
+#define GPU_CAP_KHZ		1539000
+
+/* Memory for the speeds of the GPU, gpu_dvfs_table_default[] with that limit */
+static const struct {
+	u16 mhz;
+	u32 mif;
+} gpu_mif[] = {
+	{ 600, 1539000 }, { 419, 1144000 }, { 338, 546000 }, { 0, 421000 },
+};
+
+static bool gpu_on;
+static unsigned int gpu_mhz;
+
+static struct busfreq *busfreq;	/* set at the end of the probe */
+
+/* The slowest usable level for a request, never faster than at boot */
+static int level_up(const struct busfreq_domain *d, u32 khz)
+{
+	int lv;
+
+	for (lv = d->tab->num_levels - 1; lv > d->boot_lv; lv--)
+		if (d->tab->khz[lv] >= khz && level_ok(d, lv))
+			break;
+	return lv;
+}
+
+static void want_set(struct busfreq_domain *d, int lv)
+{
+	if (lv != d->want)
+		d->until[d->want] = jiffies +
+				    msecs_to_jiffies(READ_ONCE(hold_ms));
+	d->want = lv;
+}
+
+/* With ask_lock held */
+static void want_update(struct busfreq *bf)
+{
+	u32 mif = max(ask[ASK_LITTLE].mif, ask[ASK_BIG].mif), intr = 0;
+	int i;
+
+	if (gpu_on && gpu_mhz >= GPU_CAP_MHZ)
+		mif = min(mif, GPU_CAP_KHZ);
+	for (i = ASK_GPU; i < ARRAY_SIZE(ask); i++) {
+		mif = max(mif, ask[i].mif);
+		intr = max(intr, ask[i].intr);
+	}
+	want_set(&bf->mif, level_up(&bf->mif, mif));
+	want_set(&bf->intr, level_up(&bf->intr, intr));
+}
+
+/* Leaves a request, with ask_lock held.  True if the automatic control runs */
+static bool __ask_set(int who, u32 mif, u32 intr)
+{
+	struct busfreq *bf = busfreq;
+
+	ask[who].mif = mif;
+	ask[who].intr = intr;
+	if (!bf || !bf->follow)
+		return false;
+	want_update(bf);
+	if (bf->mif.want < bf->mif.aim || bf->intr.want < bf->intr.aim)
+		mod_delayed_work(system_highpri_wq, &bf->work, 0);
+	else if (bf->mif.want > bf->mif.aim || bf->intr.want > bf->intr.aim)
+		queue_delayed_work(system_highpri_wq, &bf->work,
+				   msecs_to_jiffies(READ_ONCE(hold_ms)));
+	return true;
+}
+
+/* Never waits */
+static bool ask_set(int who, u32 mif, u32 intr)
+{
+	guard(spinlock_irqsave)(&ask_lock);
+	return __ask_set(who, mif, intr);
+}
+
+/* The fastest level that was asked for in the last hold_ms */
+static int held_level(const struct busfreq_domain *d, unsigned long now,
+		      unsigned long *next)
+{
+	int lv;
+
+	for (lv = d->boot_lv; lv < d->want; lv++) {
+		if (time_before(now, d->until[lv])) {
+			*next = min(*next, d->until[lv] - now);
+			break;
+		}
+	}
+	return lv;
+}
+
+/* Adds the time since the last call to the present levels */
+static void time_spent(struct busfreq *bf)
+{
+	ktime_t now = ktime_get();
+	s64 ns = ktime_to_ns(ktime_sub(now, bf->since));
+
+	bf->mif.level_ns[bf->mif.lv] += ns;
+	bf->intr.level_ns[bf->intr.lv] += ns;
+	bf->since = now;
+}
+
+static void auto_stop(struct busfreq *bf)
+{
+	if (!bf->follow)
+		return;
+	time_spent(bf);
+	guard(spinlock_irqsave)(&ask_lock);
+	bf->follow = false;
+}
+
+/*
+ * What is needed now, without a change.  The last step that a second has room
+ * for goes to the fastest level, where no request can need another one.
+ */
+static unsigned long auto_aim(struct busfreq *bf, unsigned long now)
+{
+	struct busfreq_domain *const mif = &bf->mif, *const intr = &bf->intr;
+	unsigned long next = MAX_JIFFY_OFFSET;
+	unsigned long room = bf->step[(bf->steps + 1) % MAX_STEPS] + HZ;
+	int m, i;
+
+	guard(spinlock_irqsave)(&ask_lock);
+	m = held_level(mif, now, &next);
+	/* The bus is never slower than the memory needs it */
+	i = min(held_level(intr, now, &next),
+		level_up(intr, int_floor_khz[m]));
+	if (time_before(now, room)) {
+		if (m < mif->aim || i < intr->aim) {
+			m = mif->boot_lv;
+			i = intr->boot_lv;
+		} else {
+			m = mif->aim;
+			i = intr->aim;
+		}
+		next = room - now;
+	}
+	mif->aim = m;
+	intr->aim = i;
+	return next;
+}
+
+static void step_count(struct busfreq *bf, unsigned long now)
+{
+	unsigned int n;
+
+	bf->mif.level_steps[bf->mif.aim] += bf->mif.aim != bf->mif.lv;
+	bf->intr.level_steps[bf->intr.aim] += bf->intr.aim != bf->intr.lv;
+	bf->step[bf->steps++ % MAX_STEPS] = now;
+	for (n = 1; n < min(bf->steps, MAX_STEPS); n++)
+		if (!time_before(now, HZ +
+				 bf->step[(bf->steps - 1 - n) % MAX_STEPS]))
+			break;
+	bf->most_steps = max(bf->most_steps, n);
+}
+
+/* Goes to the levels that are needed now.  With the lock held */
+static void auto_step(struct busfreq *bf)
+{
+	struct busfreq_domain *const mif = &bf->mif, *const intr = &bf->intr;
+	unsigned long now = jiffies, next;
+
+	if (!bf->follow)
+		return;
+	if (refused(bf)) {
+		auto_stop(bf);
+		return;
+	}
+
+	next = auto_aim(bf, now);
+	if (mif->aim != mif->lv || intr->aim != intr->lv) {
+		time_spent(bf);
+		step_count(bf, now);
+		if (domain_change(bf, mif, mif->aim) ||
+		    domain_change(bf, intr, intr->aim))
+			next = HZ / 10;	/* try again */
+	}
+	if (next != MAX_JIFFY_OFFSET)
+		queue_delayed_work(system_highpri_wq, &bf->work, next);
+}
+
+static void auto_work(struct work_struct *work)
+{
+	struct busfreq *bf = container_of(to_delayed_work(work),
+					  struct busfreq, work);
+
+	guard(mutex)(&bf->lock);
+	auto_step(bf);
+}
+
+static void blocks_ask(struct busfreq *bf)
+{
+	u32 khz = others_running(bf) ? ASK_FASTEST : 0;
+
+	ask_set(ASK_BLOCKS, khz, khz);
+}
+
+/* Whenever one of the conditions may have become true.  With the lock held */
+static void auto_start(struct busfreq *bf)
+{
+	if (!on || !automatic || bf->follow || refused(bf))
+		return;
+	/* They were given back for the sleep */
+	volt_set(bf, bf->volt_asked && !bf->cold);
+	blocks_ask(bf);
+	bf->since = ktime_get();
+	guard(spinlock_irqsave)(&ask_lock);
+	bf->mif.want = bf->mif.lv;
+	bf->mif.aim = bf->mif.lv;
+	bf->intr.want = bf->intr.lv;
+	bf->intr.aim = bf->intr.lv;
+	want_update(bf);
+	bf->follow = true;
+	mod_delayed_work(system_highpri_wq, &bf->work, 0);
+}
+
+/* 1 to 4 full layers need 559 MHz, 5 to 8 need 1117 and a bus of 279 */
+static const struct {
+	u32 mif, intr;
+} display_ask[] = { { 0, 0 }, { 676000, 200000 }, { 1144000, 336000 } };
+
+/* Both are called by one thread at a time */
+void exynos8890_busfreq_display_need(unsigned int layers)
+{
+	int i = min(DIV_ROUND_UP(layers, 4), 2);
+	struct busfreq *bf;
+	ktime_t start;
+
+	if (display_ask[i].mif <= ask[ASK_DISPLAY].mif)
+		return;
+	start = ktime_get();
+	if (!ask_set(ASK_DISPLAY, display_ask[i].mif, display_ask[i].intr))
+		return;
+	bf = busfreq;
+	guard(mutex)(&bf->lock);
+	auto_step(bf);
+	bf->display_us = max(bf->display_us, ktime_us_delta(ktime_get(), start));
+}
+
+void exynos8890_busfreq_display_now(unsigned int layers)
+{
+	int i = min(DIV_ROUND_UP(layers, 4), 2);
+
+	if (display_ask[i].mif != ask[ASK_DISPLAY].mif)
+		ask_set(ASK_DISPLAY, display_ask[i].mif, display_ask[i].intr);
+}
+
+static void gpu_ask(void)
+{
+	int i;
+
+	for (i = 0; gpu_mhz < gpu_mif[i].mhz; i++)
+		;
+	__ask_set(ASK_GPU, gpu_on ? gpu_mif[i].mif : 0, 0);
+}
+
+void exynos8890_busfreq_gpu_clock(unsigned int mhz)
+{
+	guard(spinlock_irqsave)(&ask_lock);
+	gpu_mhz = mhz;
+	gpu_ask();
+}
+
+void exynos8890_busfreq_gpu_power(bool on)
+{
+	guard(spinlock_irqsave)(&ask_lock);
+	gpu_on = on;
+	gpu_ask();
+}
+
+/* In the thread of the governor */
+static int busfreq_cpu(struct notifier_block *nb, unsigned long event, void *v)
+{
+	const struct cpufreq_freqs *f = v;
+	/* cpu0 to cpu3 are the little ones */
+	bool big = f->policy->cpu > 3;
+	const struct ect8890_minlock *t;
+	u32 khz = f->new, mif = ASK_FASTEST;
+	int i;
+
+	/* The higher request comes before the higher speed */
+	if (event == CPUFREQ_PRECHANGE)
+		khz = max(khz, f->old);
+	t = ect8890_find_minlock(exynos8890_ect(),
+				 big ? "dvfs_big" : "dvfs_little");
+	for (i = 0; t && i < t->num_levels && t->level[i].main_khz >= khz; i++)
+		mif = t->level[i].sub_khz;
+	ask_set(big ? ASK_BIG : ASK_LITTLE, mif, 0);
+	return NOTIFY_OK;
+}
+
+/* ---- debugfs --------------------------------------------------------------------- */
+
 static int level_set(void *data, u64 khz)
 {
 	struct busfreq_domain *d = data;
@@ -1271,6 +1611,8 @@ static int level_set(void *data, u64 khz)
 	ret = refused(bf);
 	if (ret)
 		return ret;
+	if (bf->follow)
+		return -EBUSY;
 	for (lv = 0; lv < d->tab->num_levels; lv++)
 		if (d->tab->khz[lv] == khz)
 			break;
@@ -1470,9 +1812,63 @@ static int tables_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(tables);
 
-/* ---- the parameter "on" ------------------------------------------------------------ */
+static void ask_show(struct seq_file *s, u32 khz)
+{
+	if (khz == ASK_FASTEST)
+		seq_puts(s, " fastest");
+	else
+		seq_printf(s, " %7u", khz);
+}
 
-static struct busfreq *busfreq;	/* set at the end of the probe */
+static int auto_show(struct seq_file *s, void *unused)
+{
+	struct busfreq *bf = s->private;
+	struct busfreq_domain *const all[] = { &bf->mif, &bf->intr };
+	struct busfreq_ask now[ARRAY_SIZE(ask)];
+	unsigned int mhz;
+	bool power;
+	int i, lv;
+
+	guard(mutex)(&bf->lock);
+	if (bf->follow)
+		time_spent(bf);
+	scoped_guard(spinlock_irqsave, &ask_lock) {
+		memcpy(now, ask, sizeof(now));
+		mhz = gpu_mhz;
+		power = gpu_on;
+	}
+	seq_printf(s, "%s, hold %u ms\n", bf->follow ? "running" : "not running",
+		   READ_ONCE(hold_ms));
+	seq_puts(s, "requests, kHz      MIF     INT\n");
+	for (i = 0; i < ARRAY_SIZE(now); i++) {
+		seq_printf(s, "%-14s", now[i].name);
+		ask_show(s, now[i].mif);
+		ask_show(s, now[i].intr);
+		seq_putc(s, '\n');
+	}
+	seq_printf(s, "GPU %u MHz, %s\n", mhz, power ? "on" : "off");
+	for (i = 0; i < ARRAY_SIZE(all); i++) {
+		struct busfreq_domain *d = all[i];
+
+		seq_printf(s, "%s now %u kHz\n", d->name,
+			   d->lv < 0 ? 0 : d->tab->khz[d->lv]);
+		for (lv = 0; lv < d->tab->num_levels; lv++)
+			if (d->level_ns[lv])
+				seq_printf(s, "  %7u kHz %10llu ms, %u times\n",
+					   d->tab->khz[lv],
+					   div_u64(d->level_ns[lv],
+						   NSEC_PER_MSEC),
+					   d->level_steps[lv]);
+	}
+	seq_printf(s, "%u steps, at most %u in a second (limit %u)\n",
+		   bf->steps, bf->most_steps, MAX_STEPS);
+	seq_printf(s, "longest wait of the display %lld us\n",
+		   bf->display_us);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(auto);
+
+/* ---- the parameters "on" and "auto" ------------------------------------------------ */
 
 /*
  * On a cold chip Samsung's kernel adds 25 mV to every level.  Here all levels
@@ -1510,11 +1906,15 @@ static int on_set(const char *val, const struct kernel_param *kp)
 	}
 	guard(mutex)(&bf->lock);
 	if (on && !new) {
+		auto_stop(bf);
 		ret = busfreq_home(bf);
-		if (ret)
+		if (ret) {
+			auto_start(bf);
 			return ret;
+		}
 	}
 	on = new;
+	auto_start(bf);
 	return 0;
 }
 
@@ -1523,7 +1923,42 @@ static const struct kernel_param_ops on_ops = {
 	.get = param_get_bool,
 };
 module_param_cb(on, &on_ops, &on, 0600);
-MODULE_PARM_DESC(on, "Allow changes of the memory and bus speed through debugfs (default off: nothing is written)");
+MODULE_PARM_DESC(on, "Allow changes of the memory and bus speed, through debugfs or by auto (default off: nothing is written)");
+
+/* Off again only when the boot loader's levels are back */
+static int auto_set(const char *val, const struct kernel_param *kp)
+{
+	struct busfreq *bf = busfreq;
+	bool new;
+	int ret;
+
+	ret = kstrtobool(val, &new);
+	if (ret)
+		return ret;
+	if (!bf) {
+		automatic = new;
+		return 0;
+	}
+	guard(mutex)(&bf->lock);
+	if (bf->follow && !new) {
+		auto_stop(bf);
+		ret = refused(bf) ?: levels_home(bf);
+		if (ret) {
+			auto_start(bf);
+			return ret;
+		}
+	}
+	automatic = new;
+	auto_start(bf);
+	return 0;
+}
+
+static const struct kernel_param_ops auto_ops = {
+	.set = auto_set,
+	.get = param_get_bool,
+};
+module_param_cb(auto, &auto_ops, &automatic, 0600);
+MODULE_PARM_DESC(auto, "While on is Y: set the speeds by what CPUs, GPU, display, codec and camera need (default off)");
 
 /* ---- sleep, restart, probe --------------------------------------------------------- */
 
@@ -1534,10 +1969,18 @@ static int busfreq_pm(struct notifier_block *nb, unsigned long event, void *v)
 
 	guard(mutex)(&bf->lock);
 	if (event == PM_SUSPEND_PREPARE || event == PM_HIBERNATION_PREPARE) {
+		bool volt = bf->follow && bf->volt_asked;
+
+		auto_stop(bf);
 		ret = busfreq_home(bf);
 		bf->asleep = !ret;
+		/* The automatic control brings it back */
+		bf->volt_asked = volt;
+		if (ret)
+			auto_start(bf);
 	} else if (event == PM_POST_SUSPEND || event == PM_POST_HIBERNATION) {
 		bf->asleep = false;
+		auto_start(bf);
 	}
 	return notifier_from_errno(ret);
 }
@@ -1548,6 +1991,7 @@ static int busfreq_reboot(struct notifier_block *nb, unsigned long event,
 	struct busfreq *bf = container_of(nb, struct busfreq, reboot_nb);
 
 	guard(mutex)(&bf->lock);
+	auto_stop(bf);
 	busfreq_home(bf);
 	bf->asleep = true;
 	return NOTIFY_DONE;
@@ -1644,6 +2088,37 @@ static int domain_init(struct busfreq *bf, struct busfreq_domain *d)
 	return 0;
 }
 
+/*
+ * A block of others_pd gets power: first give it the voltage its clocks may
+ * need.  A level change that is under way is finished before.  An error here
+ * keeps the block off.  When it goes off, the voltage waits for the next
+ * change.
+ */
+static int guard_notify(struct notifier_block *nb, unsigned long event, void *v)
+{
+	struct busfreq_guard *g = container_of(nb, struct busfreq_guard, nb);
+	struct busfreq *bf = g->bf;
+	int i = g - bf->guard, ret = 0;
+
+	if (event != GENPD_NOTIFY_PRE_ON && event != GENPD_NOTIFY_OFF)
+		return NOTIFY_DONE;
+
+	guard(mutex)(&bf->lock);
+	if (event == GENPD_NOTIFY_PRE_ON && bf->intr.uv < bf->intr.boot_uv)
+		ret = domain_set_uv(bf, &bf->intr, bf->intr.boot_uv);
+	/* Off also comes when switching it on has failed */
+	if (event == GENPD_NOTIFY_PRE_ON && !ret)
+		bf->others_on |= BIT(i);
+	else
+		bf->others_on &= ~BIT(i);
+	/* Their speed, too, before they get power */
+	if (bf->follow) {
+		blocks_ask(bf);
+		auto_step(bf);
+	}
+	return notifier_from_errno(ret);
+}
+
 static void guard_remove(void *pd)
 {
 	dev_pm_genpd_remove_notifier(pd);
@@ -1703,6 +2178,7 @@ static int busfreq_probe(struct platform_device *pdev)
 	bf->intr.name = "INT";
 	bf->intr.min_khz = INT_MIN_KHZ;
 	mutex_init(&bf->lock);
+	INIT_DELAYED_WORK(&bf->work, auto_work);
 
 	bf->mif.vdd = devm_regulator_get(dev, "vdd-mif");
 	if (IS_ERR(bf->mif.vdd))
@@ -1775,6 +2251,7 @@ static int busfreq_probe(struct platform_device *pdev)
 	dir = debugfs_create_dir("exynos8890-busfreq", NULL);
 	debugfs_create_file("state", 0400, dir, bf, &state_fops);
 	debugfs_create_file("tables", 0400, dir, bf, &tables_fops);
+	debugfs_create_file("auto", 0400, dir, bf, &auto_fops);
 	debugfs_create_file_unsafe("mif_level", 0600, dir, &bf->mif,
 				   &level_fops);
 	debugfs_create_file_unsafe("int_level", 0600, dir, &bf->intr,
@@ -1782,6 +2259,11 @@ static int busfreq_probe(struct platform_device *pdev)
 	debugfs_create_file_unsafe("volt", 0600, dir, bf, &volt_fops);
 	/* From here on the other drivers find it */
 	smp_store_release(&busfreq, bf);
+	/* If this fails, the requests of the CPUs stay at the fastest level */
+	bf->cpu_nb.notifier_call = busfreq_cpu;
+	cpufreq_register_notifier(&bf->cpu_nb, CPUFREQ_TRANSITION_NOTIFIER);
+	scoped_guard(mutex, &bf->lock)
+		auto_start(bf);
 
 	why = !on ? "off" : !bf->timing ? "memory chips not in the table" :
 	      bf->mif.lv < 0 || bf->intr.lv < 0 ? "clocks match no level" :
