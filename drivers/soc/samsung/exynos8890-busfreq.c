@@ -179,6 +179,15 @@
 #define MIF_CMOS_KHZ		468000
 #define MIF_CMOS_EXTRA_UV	56250
 #define MIF_FAST_KHZ		962000
+/* What Samsung's kernel adds on a cold phone */
+#define COLD_EXTRA_UV		25000
+
+/*
+ * Asleep.  Samsung sleeps with INT at 200, but holds 255 as long as the PCIe link
+ * to the Wi-Fi chip is up, and ours comes up before busfreq_resume_early().
+ */
+#define SLEEP_MIF_KHZ		421000
+#define SLEEP_INT_KHZ		255000
 
 #define POLL_US			1000
 
@@ -325,6 +334,9 @@ struct busfreq {
 	u32 irqs_off_us;	/* longest time */
 	const char *stop;	/* why no change is made any more */
 	bool asleep;
+	bool go_low;		/* sleep_low, for this sleep */
+	bool low;		/* at the levels for sleep, or on the way */
+	unsigned int lows;
 	const char *told;	/* reason that is in the log already */
 	struct notifier_block pm_nb, reboot_nb, cpu_nb;
 
@@ -339,6 +351,7 @@ struct busfreq {
 
 static bool on;
 static bool automatic;		/* the parameter "auto" */
+static bool sleep_low;
 
 /* ---- registers ----------------------------------------------------------- */
 
@@ -718,12 +731,24 @@ static const char *others_running(struct busfreq *bf)
 	return NULL;
 }
 
-/* Voltage for a level: the boot loader's, or with volt=1 the table's */
+/* Asleep nobody measures the temperature: always enough for a cold phone */
+static int sleep_uv(struct busfreq *bf, const struct busfreq_domain *d, int uv)
+{
+	return bf->low ? min(uv + COLD_EXTRA_UV, d->boot_uv) : uv;
+}
+
+/*
+ * Voltage for a level: the boot loader's, or with volt=1 the table's.
+ *
+ * Asleep vdd_int stays at the boot loader's.  On the way out of sleep all power
+ * domains go on (genpd_finish_resume()), possibly before the I2C bus of the PMIC
+ * works, and an error of guard_notify() is not heeded there.
+ */
 static int level_uv(struct busfreq *bf, const struct busfreq_domain *d, int lv)
 {
-	if (!bf->volt || (d == &bf->intr && others_running(bf)))
+	if (!bf->volt || (d == &bf->intr && (bf->low || others_running(bf))))
 		return d->boot_uv;
-	return d->tab->uv[lv];
+	return sleep_uv(bf, d, d->tab->uv[lv]);
 }
 
 /* ---- memory controller, PHY and chips --------------------------------------- */
@@ -1002,7 +1027,7 @@ static int mif_change(struct busfreq *bf, int to)
 
 	sw = level_for(d, sw_khz);
 	if (min(a, b) <= MIF_CMOS_KHZ)
-		sw_uv = d->cmos_uv;
+		sw_uv = sleep_uv(bf, d, d->cmos_uv);
 	else if (min(a, b) > MIF_FAST_KHZ)
 		sw_uv = 0;
 	else
@@ -1148,7 +1173,7 @@ static const char *refusal(struct busfreq *bf)
 		return "switched off by the parameter exynos8890_busfreq.on";
 	if (bf->stop)
 		return bf->stop;
-	if (bf->asleep)
+	if (bf->asleep && !bf->low)
 		return "on the way to sleep or restart";
 	if (!bf->timing)
 		return "no memory timing for the key of these memory chips";
@@ -1238,7 +1263,6 @@ static int levels_home(struct busfreq *bf)
 /* Back to the boot loader's levels and voltages */
 static int busfreq_home(struct busfreq *bf)
 {
-	bf->volt_asked = false;
 	if (!bf->stop && !bf->volt && bf->mif.lv == bf->mif.boot_lv &&
 	    bf->intr.lv == bf->intr.boot_lv)
 		return 0;
@@ -1864,6 +1888,7 @@ static int auto_show(struct seq_file *s, void *unused)
 		   bf->steps, bf->most_steps, MAX_STEPS);
 	seq_printf(s, "longest wait of the display %lld us\n",
 		   bf->display_us);
+	seq_printf(s, "%u sleeps at the levels for sleep\n", bf->lows);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(auto);
@@ -1906,6 +1931,7 @@ static int on_set(const char *val, const struct kernel_param *kp)
 	}
 	guard(mutex)(&bf->lock);
 	if (on && !new) {
+		bf->volt_asked = false;
 		auto_stop(bf);
 		ret = busfreq_home(bf);
 		if (ret) {
@@ -1960,6 +1986,9 @@ static const struct kernel_param_ops auto_ops = {
 module_param_cb(auto, &auto_ops, &automatic, 0600);
 MODULE_PARM_DESC(auto, "While on is Y: set the speeds by what CPUs, GPU, display, codec and camera need (default off)");
 
+module_param(sleep_low, bool, 0600);
+MODULE_PARM_DESC(sleep_low, "While auto runs: sleep at 421 / 255 MHz, not at the speeds found at boot (default off)");
+
 /* ---- sleep, restart, probe --------------------------------------------------------- */
 
 static int busfreq_pm(struct notifier_block *nb, unsigned long event, void *v)
@@ -1969,13 +1998,12 @@ static int busfreq_pm(struct notifier_block *nb, unsigned long event, void *v)
 
 	guard(mutex)(&bf->lock);
 	if (event == PM_SUSPEND_PREPARE || event == PM_HIBERNATION_PREPARE) {
-		bool volt = bf->follow && bf->volt_asked;
-
+		bf->go_low = sleep_low && bf->follow;
+		/* The automatic control brings the voltages back */
+		bf->volt_asked &= bf->follow;
 		auto_stop(bf);
 		ret = busfreq_home(bf);
 		bf->asleep = !ret;
-		/* The automatic control brings it back */
-		bf->volt_asked = volt;
 		if (ret)
 			auto_start(bf);
 	} else if (event == PM_POST_SUSPEND || event == PM_POST_HIBERNATION) {
@@ -1984,6 +2012,50 @@ static int busfreq_pm(struct notifier_block *nb, unsigned long event, void *v)
 	}
 	return notifier_from_errno(ret);
 }
+
+static int sleep_end(struct busfreq *bf)
+{
+	int ret = busfreq_home(bf);
+
+	bf->low = false;
+	return ret;
+}
+
+/*
+ * The last phase in which the PMIC can be reached.  User space is frozen, and
+ * storage, Wi-Fi and display have stopped.
+ */
+static int busfreq_suspend_late(struct device *dev)
+{
+	struct busfreq *bf = dev_get_drvdata(dev);
+
+	guard(mutex)(&bf->lock);
+	/* Somebody may send the phone to sleep with the picture on */
+	if (!bf->go_low || ask[ASK_DISPLAY].mif)
+		return 0;
+	bf->low = true;
+	if (refused(bf) || volt_set(bf, bf->volt_asked && !bf->cold) ||
+	    domain_change(bf, &bf->mif, level_up(&bf->mif, SLEEP_MIF_KHZ)) ||
+	    domain_change(bf, &bf->intr, level_up(&bf->intr, SLEEP_INT_KHZ)))
+		return sleep_end(bf);
+	bf->lows++;
+	return 0;
+}
+
+/* Before anybody can ask for more, also when something else ends the sleep */
+static int busfreq_resume_early(struct device *dev)
+{
+	struct busfreq *bf = dev_get_drvdata(dev);
+
+	guard(mutex)(&bf->lock);
+	return bf->low ? sleep_end(bf) : 0;
+}
+
+/* Not for hibernation */
+static const struct dev_pm_ops busfreq_pm_ops = {
+	.suspend_late = busfreq_suspend_late,
+	.resume_early = busfreq_resume_early,
+};
 
 static int busfreq_reboot(struct notifier_block *nb, unsigned long event,
 			  void *v)
@@ -2170,6 +2242,7 @@ static int busfreq_probe(struct platform_device *pdev)
 	if (!bf)
 		return -ENOMEM;
 	bf->dev = dev;
+	platform_set_drvdata(pdev, bf);
 	bf->boot_vth = -1;
 	bf->mif.bf = bf;
 	bf->mif.name = "MIF";
@@ -2285,6 +2358,7 @@ static struct platform_driver busfreq_driver = {
 	.driver = {
 		.name = "exynos8890-busfreq",
 		.of_match_table = busfreq_of_match,
+		.pm = pm_sleep_ptr(&busfreq_pm_ops),
 		.suppress_bind_attrs = true,
 	},
 };
