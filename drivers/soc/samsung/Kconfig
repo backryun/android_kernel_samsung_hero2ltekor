@@ -46,7 +46,7 @@ config EXYNOS8890_BTS
 config EXYNOS8890_BUSFREQ
 	bool "Exynos 8890 memory and bus speed, set by hand"
 	depends on EXYNOS8890_ECT && EXYNOS_ARM64_COMMON_CLK
-	depends on REGULATOR && MFD_SEC_CORE
+	depends on REGULATOR && MFD_SEC_CORE && EXYNOS_PM_DOMAINS
 	depends on DEBUG_FS
 	help
 	  Shows the speed and voltage of the memory (MIF) and of the internal

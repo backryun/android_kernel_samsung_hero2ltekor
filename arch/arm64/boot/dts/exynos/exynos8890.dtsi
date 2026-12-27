@@ -229,6 +229,10 @@
 	 * Speed of the memory and of the internal bus by hand
 	 * (drivers/soc/samsung/exynos8890-busfreq.c).  A level may run
 	 * from any of these PLLs, so the driver keeps them on.
+	 *
+	 * It only wants to know when one of these domains goes on.  They
+	 * are post-init providers so that its probe does not resume them:
+	 * that would switch on the parents of ISP0 and ISP1.
 	 */
 	busfreq: busfreq {
 		compatible = "samsung,exynos8890-busfreq";
@@ -238,6 +242,10 @@
 			 <&cmu_top CLK_MOUT_TOP_BUS3_PLL>;
 		clock-names = "bus0_pll", "bus1_pll", "bus2_pll",
 			      "bus3_pll";
+		power-domains = <&pd_cam1>, <&pd_isp0>, <&pd_isp1>, <&pd_mfc>;
+		power-domain-names = "cam1", "isp0", "isp1", "mfc";
+		post-init-providers = <&pd_cam1>, <&pd_isp0>, <&pd_isp1>,
+				      <&pd_mfc>;
 		status = "disabled";
 	};
 

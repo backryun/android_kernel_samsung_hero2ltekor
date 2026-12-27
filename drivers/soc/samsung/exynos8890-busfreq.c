@@ -34,6 +34,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -220,20 +221,17 @@ static const struct busfreq_mif_clk {
 /*
  * INT clocks of the video codec and the camera.  Their own drivers set them
  * through the clock framework (s5p_mfc_pm.c, exynos-fimc-is2), so they stay
- * as they are, and vdd_int is not lowered while one of the blocks is on.
+ * as they are, and vdd_int is at the boot loader's value while one of the
+ * blocks is on.
  */
 static const char * const others_clk[] = {
 	"ACLK_MFC_", "ACLK_ISP0_", "ACLK_ISP1_", "ACLK_CAM1_",
 };
 
-static const struct {
-	const char *name;
-	u32 status;
-} others_pd[] = {
-	{ "CAM1", PMU + 0x40a4 },
-	{ "ISP0", PMU + 0x4144 },
-	{ "ISP1", PMU + 0x4164 },
-	{ "MFC", PMU + 0x4184 },
+/* Their power domains, with the status register in the PMU */
+static const char * const others_pd[] = { "cam1", "isp0", "isp1", "mfc" };
+static const u32 others_status[] = {
+	PMU + 0x40a4, PMU + 0x4144, PMU + 0x4164, PMU + 0x4184,
 };
 
 /* PLLs that a level may use although the clock framework sees no user */
@@ -265,9 +263,20 @@ struct busfreq_domain {
 	u32 changes, fails, longest_us;
 };
 
+struct busfreq_guard {
+	struct notifier_block nb;
+	struct busfreq *bf;
+};
+
 struct busfreq {
 	struct device *dev;
-	struct mutex lock;	/* one change at a time */
+	/*
+	 * One change at a time.  Taken inside the lock of a power domain (see
+	 * guard_notify()), which may itself be inside the prepare lock of the
+	 * clock framework, so nothing here may prepare a clock or switch a
+	 * domain while holding it.
+	 */
+	struct mutex lock;
 	spinlock_t *top_lock;
 	struct regmap *pmic;
 	void __iomem *base[NUM_BLOCKS];
@@ -277,7 +286,10 @@ struct busfreq {
 	const struct ect8890_timing *timing;
 	const struct ect8890_pll *mif_pll, *bus3_pll;
 	struct clk_bulk_data pll[ARRAY_SIZE(pll_clk)];
+	/* For good: a PLL may run although the framework sees no user */
 	bool pll_held;
+	struct busfreq_guard guard[ARRAY_SIZE(others_pd)];
+	unsigned long others_on;	/* bits of others_pd, on or about to be */
 	u64 key;
 	u32 train_pa;
 	u32 train_magic;
@@ -626,17 +638,25 @@ static void ddrphy_clock_by_hand(struct busfreq *bf, bool hand)
 /* The voltage found at boot is also the upper limit */
 static int domain_set_uv(struct busfreq *bf, struct busfreq_domain *d, int uv)
 {
-	int ret;
+	int ret, now;
 
 	if (d == &bf->mif)
 		ddrphy_clock_by_hand(bf, true);
 	ret = regulator_set_voltage(d->vdd, uv, d->boot_uv);
 	if (d == &bf->mif)
 		ddrphy_clock_by_hand(bf, false);
+
+	/*
+	 * Look at the buck itself: a write that failed may have reached it,
+	 * and the regulator core does not write a value it takes for set.
+	 */
+	now = regulator_get_voltage(d->vdd);
+	if (!ret && now < uv)
+		ret = now < 0 ? now : -EIO;
+	d->uv = ret ? now : uv;
 	if (ret)
-		dev_err(bf->dev, "%s: %d uV failed (%d)\n", d->name, uv, ret);
-	else
-		d->uv = uv;
+		dev_err(bf->dev, "%s: %d uV failed (%d), now %d uV\n", d->name,
+			uv, ret, now);
 	return ret;
 }
 
@@ -647,8 +667,8 @@ static int mif_set_vth(struct busfreq *bf, unsigned int val)
 	if (ret)
 		dev_err(bf->dev, "threshold of the memory buck failed (%d)\n",
 			ret);
-	else
-		bf->vth = val;
+	/* After an error it is not known, so it is written again next time */
+	bf->vth = ret ? ~0U : val;
 	return ret;
 }
 
@@ -657,9 +677,35 @@ static const char *others_running(struct busfreq *bf)
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(others_pd); i++)
-		if (rd(bf, others_pd[i].status) & 0xf)
-			return others_pd[i].name;
+		if (bf->others_on & BIT(i) || rd(bf, others_status[i]) & 0xf)
+			return others_pd[i];
 	return NULL;
+}
+
+/*
+ * A block of others_pd gets power: first give it the voltage its clocks may
+ * need.  A level change that is under way is finished before.  An error here
+ * keeps the block off.  When it goes off, the voltage waits for the next
+ * change.
+ */
+static int guard_notify(struct notifier_block *nb, unsigned long event, void *v)
+{
+	struct busfreq_guard *g = container_of(nb, struct busfreq_guard, nb);
+	struct busfreq *bf = g->bf;
+	int i = g - bf->guard, ret = 0;
+
+	if (event != GENPD_NOTIFY_PRE_ON && event != GENPD_NOTIFY_OFF)
+		return NOTIFY_DONE;
+
+	guard(mutex)(&bf->lock);
+	if (event == GENPD_NOTIFY_PRE_ON && bf->intr.uv < bf->intr.boot_uv)
+		ret = domain_set_uv(bf, &bf->intr, bf->intr.boot_uv);
+	/* Off also comes when switching it on has failed */
+	if (event == GENPD_NOTIFY_PRE_ON && !ret)
+		bf->others_on |= BIT(i);
+	else
+		bf->others_on &= ~BIT(i);
+	return notifier_from_errno(ret);
 }
 
 /* Voltage for a level: the boot loader's, or with volt=1 the table's */
@@ -986,7 +1032,7 @@ static int mif_change(struct busfreq *bf, int to)
 		if (err) {
 			to = from;
 			b = a;
-			if (regulator_get_voltage(d->vdd) < old_uv) {
+			if (d->uv < old_uv) {
 				bf->stop = "the voltage for the old level is lost";
 				return err;
 			}
@@ -1121,7 +1167,7 @@ static int domain_change(struct busfreq *bf, struct busfreq_domain *d, int lv)
 	if (lv == d->lv)
 		return 0;
 	if (!bf->pll_held) {
-		ret = clk_bulk_prepare_enable(ARRAY_SIZE(bf->pll), bf->pll);
+		ret = clk_bulk_enable(ARRAY_SIZE(bf->pll), bf->pll);
 		if (ret)
 			return ret;
 		bf->pll_held = true;
@@ -1497,6 +1543,42 @@ static int domain_init(struct busfreq *bf, struct busfreq_domain *d)
 	return 0;
 }
 
+static void guard_remove(void *pd)
+{
+	dev_pm_genpd_remove_notifier(pd);
+}
+
+/*
+ * Follow the power domains of others_pd.  Attached like this, none of them is
+ * switched on, now or later.
+ */
+static int guard_init(struct busfreq *bf)
+{
+	static const struct dev_pm_domain_attach_data data = {
+		.pd_names = others_pd,
+		.num_pd_names = ARRAY_SIZE(others_pd),
+		.pd_flags = PD_FLAG_NO_DEV_LINK,
+	};
+	struct dev_pm_domain_list *list;
+	int i, ret;
+
+	ret = devm_pm_domain_attach_list(bf->dev, &data, &list);
+	if (ret != ARRAY_SIZE(others_pd))
+		return dev_err_probe(bf->dev, ret < 0 ? ret : -ENODEV,
+				     "power domains\n");
+	for (i = 0; i < ARRAY_SIZE(others_pd); i++) {
+		bf->guard[i].bf = bf;
+		bf->guard[i].nb.notifier_call = guard_notify;
+		ret = dev_pm_genpd_add_notifier(list->pd_devs[i],
+						&bf->guard[i].nb);
+		ret = ret ?: devm_add_action_or_reset(bf->dev, guard_remove,
+						      list->pd_devs[i]);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 static int busfreq_probe(struct platform_device *pdev)
 {
 	const struct asv8890_fuse *fuse = exynos8890_asv_fuse();
@@ -1530,11 +1612,13 @@ static int busfreq_probe(struct platform_device *pdev)
 	bf->intr.vdd = devm_regulator_get(dev, "vdd-int");
 	if (IS_ERR(bf->intr.vdd))
 		return dev_err_probe(dev, PTR_ERR(bf->intr.vdd), "vdd-int\n");
-	for (i = 0; i < ARRAY_SIZE(pll_clk); i++)
-		bf->pll[i].id = pll_clk[i];
-	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(bf->pll), bf->pll);
-	if (ret)
-		return ret;
+	/* This writes nothing: these clocks have no prepare step */
+	for (i = 0; i < ARRAY_SIZE(pll_clk); i++) {
+		bf->pll[i].clk = devm_clk_get_prepared(dev, pll_clk[i]);
+		if (IS_ERR(bf->pll[i].clk))
+			return dev_err_probe(dev, PTR_ERR(bf->pll[i].clk),
+					     "%s\n", pll_clk[i]);
+	}
 	bf->top_lock = exynos8890_cmu_top_lock();
 	bf->intr.tab = exynos8890_ect_domain("dvfs_int");
 	if (!bf->top_lock || !ect || !fuse || !bf->intr.tab ||
@@ -1571,7 +1655,8 @@ static int busfreq_probe(struct platform_device *pdev)
 			   bf->timing->num_levels <= bf->mif_tab.num_levels))
 		bf->timing = NULL;
 
-	ret = domain_init(bf, &bf->mif) ?: domain_init(bf, &bf->intr);
+	ret = domain_init(bf, &bf->mif) ?: domain_init(bf, &bf->intr) ?:
+	      guard_init(bf);
 	if (ret)
 		return ret;
 
