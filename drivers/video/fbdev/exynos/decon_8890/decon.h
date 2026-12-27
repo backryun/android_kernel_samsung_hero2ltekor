@@ -499,6 +499,8 @@ int decon_f_enable_clocks(struct decon_device *decon);
 void decon_f_set_clocks(struct decon_device *decon);
 int decon_enable(struct decon_device *decon);
 int decon_disable(struct decon_device *decon);
+int __decon_enable(struct decon_device *decon);
+int __decon_disable(struct decon_device *decon);
 void decon_activate_vsync(struct decon_device *decon);
 int decon_wait_for_vsync(struct decon_device *decon, u32 timeout);
 void decon_dump(struct decon_device *decon);

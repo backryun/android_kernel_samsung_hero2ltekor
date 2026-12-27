@@ -937,7 +937,8 @@ int decon_show_fb(struct decon_device *decon, struct fb_info *info)
 }
 
 /* ---------- FB_BLANK INTERFACE ----------- */
-int decon_enable(struct decon_device *decon)
+/* with output_lock held */
+int __decon_enable(struct decon_device *decon)
 {
 	struct decon_mode_info psr;
 	struct decon_param p;
@@ -946,30 +947,29 @@ int decon_enable(struct decon_device *decon)
 
 	decon_dbg("enable decon-%d\n", decon->id);
 
-	mutex_lock(&decon->output_lock);
-
 	if (decon->state == DECON_STATE_INIT) {
 		/* running since the boot loader (or since the cold probe) */
 		decon_info("decon%d init state\n", decon->id);
 		decon->state = DECON_STATE_ON;
 		decon_to_psr_info(decon, &psr);
 		decon_reg_set_int(decon->id, &psr, 1);
-		goto show;
+		if (decon->fb_refresh)
+			decon_show_fb(decon, fbinfo);
+		return 0;
 	}
 
 	kthread_flush_worker(&decon->update_regs_worker);
 
 	if (decon->state == DECON_STATE_ON) {
 		decon_warn("decon%d already enabled\n", decon->id);
-		goto err;
+		return 0;
 	}
 
 	if (decon->pdata->psr_mode != DECON_VIDEO_MODE) {
 		if (decon->pinctrl && decon->decon_te_on) {
 			if (pinctrl_select_state(decon->pinctrl, decon->decon_te_on)) {
 				decon_err("failed to turn on Decon_TE\n");
-				ret = -EIO;
-				goto err;
+				return -EIO;
 			}
 		}
 	}
@@ -980,7 +980,7 @@ int decon_enable(struct decon_device *decon)
 	ret = dsim_enable(decon->dsim);
 	if (ret) {
 		decon_err("starting stream failed for dsim\n");
-		goto err;
+		return ret;
 	}
 
 	decon->req_display_on = true;
@@ -1016,25 +1016,33 @@ int decon_enable(struct decon_device *decon)
 
 	decon_reg_set_int(decon->id, &psr, 1);
 
-show:
 	if (decon->fb_refresh)
 		decon_show_fb(decon, fbinfo);
-err:
+
+	return 0;
+}
+
+int decon_enable(struct decon_device *decon)
+{
+	int ret;
+
+	mutex_lock(&decon->output_lock);
+	ret = __decon_enable(decon);
 	mutex_unlock(&decon->output_lock);
+
 	return ret;
 }
 
-int decon_disable(struct decon_device *decon)
+/* with output_lock held */
+int __decon_disable(struct decon_device *decon)
 {
 	struct decon_mode_info psr;
 	int ret = 0;
 	unsigned long irq_flags;
 
-	mutex_lock(&decon->output_lock);
-
 	if (decon->state == DECON_STATE_OFF) {
 		decon_info("decon%d already disabled\n", decon->id);
-		goto err;
+		return 0;
 	}
 
 	kthread_flush_worker(&decon->update_regs_worker);
@@ -1068,8 +1076,17 @@ int decon_disable(struct decon_device *decon)
 		}
 	}
 
-err:
+	return ret;
+}
+
+int decon_disable(struct decon_device *decon)
+{
+	int ret;
+
+	mutex_lock(&decon->output_lock);
+	ret = __decon_disable(decon);
 	mutex_unlock(&decon->output_lock);
+
 	return ret;
 }
 
@@ -1512,12 +1529,39 @@ static void __decon_update_clear(struct decon_device *decon, struct decon_reg_da
 	}
 }
 
+/* one frame of the composer to the panel */
+static void decon_send_frame(struct decon_device *decon, struct decon_reg_data *regs)
+{
+	struct decon_mode_info psr;
+	int target;
+
+	decon_to_psr_info(decon, &psr);
+
+	target = decon->frame_start_cnt_cur + 1;
+	__decon_update_regs(decon, regs);
+
+	decon_wait_for_vsync(decon, VSYNC_TIMEOUT_MSEC);
+
+	decon_wait_for_vstatus(decon, target, 50);
+	if (decon_reg_wait_for_update_timeout(decon->id, SHADOW_UPDATE_TIMEOUT) < 0) {
+		/* stock: BUG(), or ESD recovery if the panel reports a reset */
+		pr_err_ratelimited("decon: shadow update timeout, frame not shown\n");
+		decon_dump(decon);
+	}
+
+	/* clear I80 Framedone pending interrupt */
+	decon_write_mask(decon->id, INTERRUPT_PENDING, ~0,
+		INTERRUPT_FRAME_DONE_INT_EN);
+
+	if (decon->pdata->trig_mode == DECON_HW_TRIG)
+		decon_reg_set_trigger(decon->id, &psr, DECON_TRIG_DISABLE);
+}
+
 static void decon_update_regs(struct decon_device *decon, struct decon_reg_data *regs)
 {
 	struct decon_dma_buf_data old_dma_bufs[MAX_DECON_WIN][MAX_BUF_PLANE_CNT];
 	int old_plane_cnt[MAX_DECON_WIN];
-	struct decon_mode_info psr;
-	int i, j, target;
+	int i, j;
 	long err;
 
 	memset(old_dma_bufs, 0, sizeof(old_dma_bufs));
@@ -1538,34 +1582,13 @@ static void decon_update_regs(struct decon_device *decon, struct decon_reg_data 
 
 	decon_check_vpp_used(decon, regs);
 
-	decon_to_psr_info(decon, &psr);
-
 	if (regs->num_of_window) {
-		target = decon->frame_start_cnt_cur + 1;
-		__decon_update_regs(decon, regs);
+		decon_send_frame(decon, regs);
 	} else {
 		__decon_update_clear(decon, regs);
 		decon_wait_for_vsync(decon, VSYNC_TIMEOUT_MSEC);
-		goto end;
 	}
 
-	decon_wait_for_vsync(decon, VSYNC_TIMEOUT_MSEC);
-
-	decon_wait_for_vstatus(decon, target, 50);
-	if (decon_reg_wait_for_update_timeout(decon->id, SHADOW_UPDATE_TIMEOUT) < 0) {
-		/* stock: BUG(), or ESD recovery if the panel reports a reset */
-		pr_err_ratelimited("decon: shadow update timeout, frame not shown\n");
-		decon_dump(decon);
-	}
-
-	/* clear I80 Framedone pending interrupt */
-	decon_write_mask(decon->id, INTERRUPT_PENDING, ~0,
-		INTERRUPT_FRAME_DONE_INT_EN);
-
-	if (decon->pdata->trig_mode == DECON_HW_TRIG)
-		decon_reg_set_trigger(decon->id, &psr, DECON_TRIG_DISABLE);
-
-end:
 	for (i = 0; i < decon->pdata->max_win; i++)
 		for (j = 0; j < old_plane_cnt[i]; ++j)
 			decon_free_dma_buf(decon, &old_dma_bufs[i][j]);
