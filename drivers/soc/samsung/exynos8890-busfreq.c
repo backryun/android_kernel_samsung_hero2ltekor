@@ -20,7 +20,8 @@
  * S5E8890-drampara.c, S5E8890-pll.c, pwrcal-dfs.c, and
  * devfreq/exynos/exynos-devfreq.c with exynos8890_bus_mif.c.
  *
- * Without exynos8890_busfreq.on=1 nothing is written at all.
+ * As long as /sys/module/exynos8890_busfreq/parameters/on is N, which is the
+ * default, nothing is written at all.
  */
 #include <linux/bitfield.h>
 #include <linux/clk.h>
@@ -290,13 +291,11 @@ struct busfreq {
 	u32 irqs_off_us;	/* longest time */
 	const char *stop;	/* why no change is made any more */
 	bool asleep;
-	bool told;
+	const char *told;	/* reason that is in the log already */
 	struct notifier_block pm_nb, reboot_nb;
 };
 
 static bool on;
-module_param(on, bool, 0400);
-MODULE_PARM_DESC(on, "Allow changes of the memory and bus speed through debugfs (default off: nothing is written)");
 
 /* ---- registers ----------------------------------------------------------- */
 
@@ -1090,7 +1089,7 @@ static const char *refusal(struct busfreq *bf)
 {
 	train_read(bf);
 	if (!on)
-		return "switched off, exynos8890_busfreq.on=1 is not set";
+		return "switched off by the parameter exynos8890_busfreq.on";
 	if (bf->stop)
 		return bf->stop;
 	if (bf->asleep)
@@ -1197,9 +1196,9 @@ static int refused(struct busfreq *bf)
 
 	if (!why)
 		return 0;
-	if (!bf->told)
+	if (bf->told != why)
 		dev_warn(bf->dev, "no change: %s\n", why);
-	bf->told = true;
+	bf->told = why;
 	return -EPERM;
 }
 
@@ -1344,7 +1343,42 @@ static int tables_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(tables);
 
-/* ---- sleep, restart, probe -------------------------------------------------------- */
+/* ---- the parameter "on" ------------------------------------------------------------ */
+
+static struct busfreq *busfreq;	/* set at the end of the probe */
+
+/* Off again only when the boot loader's levels and voltages are back */
+static int on_set(const char *val, const struct kernel_param *kp)
+{
+	struct busfreq *bf = busfreq;
+	bool new;
+	int ret;
+
+	ret = kstrtobool(val, &new);
+	if (ret)
+		return ret;
+	if (!bf) {
+		on = new;
+		return 0;
+	}
+	guard(mutex)(&bf->lock);
+	if (on && !new) {
+		ret = busfreq_home(bf);
+		if (ret)
+			return ret;
+	}
+	on = new;
+	return 0;
+}
+
+static const struct kernel_param_ops on_ops = {
+	.set = on_set,
+	.get = param_get_bool,
+};
+module_param_cb(on, &on_ops, &on, 0600);
+MODULE_PARM_DESC(on, "Allow changes of the memory and bus speed through debugfs (default off: nothing is written)");
+
+/* ---- sleep, restart, probe --------------------------------------------------------- */
 
 static int busfreq_pm(struct notifier_block *nb, unsigned long event, void *v)
 {
@@ -1467,7 +1501,6 @@ static int busfreq_probe(struct platform_device *pdev)
 {
 	const struct asv8890_fuse *fuse = exynos8890_asv_fuse();
 	const struct ect8890 *ect = exynos8890_ect();
-	umode_t mode = on ? 0600 : 0400;
 	struct device *dev = &pdev->dev;
 	struct busfreq *bf;
 	struct dentry *dir;
@@ -1556,11 +1589,12 @@ static int busfreq_probe(struct platform_device *pdev)
 	dir = debugfs_create_dir("exynos8890-busfreq", NULL);
 	debugfs_create_file("state", 0400, dir, bf, &state_fops);
 	debugfs_create_file("tables", 0400, dir, bf, &tables_fops);
-	debugfs_create_file_unsafe("mif_level", mode, dir, &bf->mif,
+	debugfs_create_file_unsafe("mif_level", 0600, dir, &bf->mif,
 				   &level_fops);
-	debugfs_create_file_unsafe("int_level", mode, dir, &bf->intr,
+	debugfs_create_file_unsafe("int_level", 0600, dir, &bf->intr,
 				   &level_fops);
-	debugfs_create_file_unsafe("volt", mode, dir, bf, &volt_fops);
+	debugfs_create_file_unsafe("volt", 0600, dir, bf, &volt_fops);
+	busfreq = bf;
 
 	why = !on ? "off" : !bf->timing ? "memory chips not in the table" :
 	      bf->mif.lv < 0 || bf->intr.lv < 0 ? "clocks match no level" :
