@@ -3182,7 +3182,7 @@
 	heart-rate@57 {
 		compatible = "maxim,max30102";
 		reg = <0x57>;
-		interrupts-extended = <&gpa1 7 IRQ_TYPE_EDGE_FALLING>;
+		interrupts-extended = <&gpa1 7 IRQ_TYPE_LEVEL_LOW>;
 		vdd-supply = <&max77838_ldo2>;
 		vled-supply = <&max77838_ldo4>;
 		maxim,red-led-current-microamp = <0>;
