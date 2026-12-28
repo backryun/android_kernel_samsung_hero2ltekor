@@ -635,7 +635,7 @@ config CHARGER_MAX77854
 
 config BATTERY_HERO2
 	tristate "Samsung Galaxy S7 ac/usb supplies and charging protection"
-	depends on I2C && OF
+	depends on I2C && OF && IIO
 	depends on CHARGER_MAX77854 && EXTCON_MAX77854
 	help
 	  The "battery" platform device of the Galaxy S7 (hero) with the

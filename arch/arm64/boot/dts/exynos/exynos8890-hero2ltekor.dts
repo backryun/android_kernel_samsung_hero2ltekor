@@ -90,6 +90,9 @@
 				      <&max77854_muic 8>,
 				      <&max77854_muic 12>;
 		interrupt-names = "chgin", "chgtyp", "vbvolt";
+		/* charger thermistor, "adc-chg-temp" of the stock device tree */
+		io-channels = <&adc 3>;
+		io-channel-names = "chg-temp";
 	};
 
 	chosen {

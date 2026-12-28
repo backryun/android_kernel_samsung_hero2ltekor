@@ -28,6 +28,7 @@
 #include <linux/debugfs.h>
 #include <linux/devm-helpers.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/ktime.h>
 #include <linux/mfd/max77854.h>
@@ -51,6 +52,7 @@
 #define HERO2_POLICY_PERIOD_MS	10000
 /* A test temperature that nobody takes back ends by itself */
 #define HERO2_TEST_TEMP_S	120
+#define HERO2_CHG_TEMP_SAMPLES	4
 
 /* Time for the cable detection and for user space to see the change */
 #define HERO2_PLUG_AWAKE_MS	5000
@@ -106,6 +108,7 @@ struct hero2_battery {
 	/* charging policy */
 	struct power_supply *chg_psy;
 	struct power_supply *gauge;
+	struct iio_channel *chg_temp;	/* next to the charger, may be NULL */
 	int cc_max;		/* uA and uV the charger held at probe */
 	int cv_max;
 	int limit_start;	/* levels in percent, from user space */
@@ -330,6 +333,9 @@ static bool hero2_battery_cable_current(struct hero2_battery *hb,
 	val.intval = hero2_source_input_ua(st->source,
 					   ktime_ms_delta(now, hb->source_time),
 					   st->aicl, &hb->aicl_drop);
+	/* of the last step of the policy, which runs in the same work */
+	if (hb->out.input_ma)
+		val.intval = min(val.intval, hb->out.input_ma * 1000);
 	if (power_supply_set_property(hb->chg_psy,
 				      POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 				      &val))
@@ -396,6 +402,23 @@ static void hero2_battery_apply(struct hero2_battery *hb,
 				    charge ? "on" : "off", ret);
 }
 
+/* The mean of a few readings: the thermistor sits next to a switching charger */
+static bool hero2_battery_chg_temp(struct hero2_battery *hb, int *temp)
+{
+	int i, raw, sum = 0;
+
+	if (!hb->chg_temp)
+		return false;
+
+	for (i = 0; i < HERO2_CHG_TEMP_SAMPLES; i++) {
+		if (iio_read_channel_raw(hb->chg_temp, &raw) < 0)
+			return false;
+		sum += raw;
+	}
+
+	return hero2_policy_chg_temp(sum / HERO2_CHG_TEMP_SAMPLES, temp);
+}
+
 static void hero2_battery_measure(struct hero2_battery *hb,
 				  const struct hero2_battery_state *st,
 				  ktime_t now, struct hero2_policy_input *in)
@@ -428,6 +451,10 @@ static void hero2_battery_measure(struct hero2_battery *hb,
 					    &val) ? -1 : val.intval;
 	in->limit_start = READ_ONCE(hb->limit_start);
 	in->limit_end = READ_ONCE(hb->limit_end);
+	in->cycles = READ_ONCE(cycles);
+	in->done = st->chg_dtls == MAX77854_CHG_DTLS_DONE;
+	in->wall = st->source == HERO2_SOURCE_TA;
+	in->chg_temp_valid = hero2_battery_chg_temp(hb, &in->chg_temp);
 
 	/* as max77854_get_charger_state(): top-off and done are "full" */
 	in->full = st->chg_dtls == MAX77854_CHG_DTLS_TOPOFF ||
@@ -494,7 +521,8 @@ static bool hero2_battery_policy(struct hero2_battery *hb,
 	}
 
 	return st->cable != HERO2_CABLE_NONE &&
-	       st->chg_dtls != MAX77854_CHG_DTLS_DONE &&
+	       (st->chg_dtls != MAX77854_CHG_DTLS_DONE ||
+		hb->out.state == HERO2_POLICY_RECHARGE) &&
 	       hb->out.state != HERO2_POLICY_TIMEOUT &&
 	       hb->out.state != HERO2_POLICY_LIMIT;
 }
@@ -720,6 +748,11 @@ static int hero2_battery_state_show(struct seq_file *m, void *unused)
 			   hb->test ? " (test)" : "");
 	else
 		seq_puts(m, "temp: none\n");
+	if (hb->in.chg_temp_valid)
+		seq_printf(m, "chg_temp: %d\n", hb->in.chg_temp);
+	else
+		seq_puts(m, "chg_temp: none\n");
+	seq_printf(m, "input_limit_ma: %d\n", hb->out.input_ma);
 	seq_printf(m, "vbat_mv: %d\n", hb->in.vbat_mv);
 	seq_printf(m, "discharging: %d\n", hb->in.discharging);
 	seq_printf(m, "full: %d\n", hb->in.full);
@@ -965,6 +998,14 @@ static int hero2_battery_probe(struct platform_device *pdev)
 	ret = hero2_battery_charger(hb);
 	if (ret)
 		return ret;
+
+	hb->chg_temp = devm_iio_channel_get(dev, "chg-temp");
+	if (IS_ERR(hb->chg_temp)) {
+		if (PTR_ERR(hb->chg_temp) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(hb->chg_temp),
+					     "no charger temperature\n");
+		hb->chg_temp = NULL;
+	}
 
 	/* -EAGAIN (cable detection running) leaves "none" for the first poll */
 	ret = hero2_battery_read(hb, &hb->state);

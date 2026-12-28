@@ -35,6 +35,10 @@
 #define HERO2_SWELL_HIGH_MA		1620	/* swelling_high_temp_current */
 #define HERO2_SWELL_LOW_MA		1080	/* swelling_low_temp_current */
 #define HERO2_FLOAT_MV			4350	/* chg_float_voltage */
+#define HERO2_MIX_BAT			400	/* mix_high_tbat */
+#define HERO2_MIX_BAT_RECOVERY		370	/* mix_high_tbat_recov */
+#define HERO2_MIX_CHG			500	/* mix_high_tchg */
+#define HERO2_MIX_INPUT_MA		100	/* mix_input_limit_current */
 #define HERO2_TIME_S			10800	/* expired_time */
 #define HERO2_RECHARGE_TIME_S		5400	/* recharging_expired_time */
 #define HERO2_TIME_STANDARD_MA		2600	/* standard_curr */
@@ -42,6 +46,8 @@
 
 /* Not Samsung's: steps without a temperature before charging stops */
 #define HERO2_NO_TEMP_STEPS		3
+/* recharge_check_count */
+#define HERO2_RECHARGE_STEPS		2
 /* sec_bat_calculate_safety_time(): discharging steps that restart the time */
 #define HERO2_DISCHARGE_STEPS		5
 
@@ -61,6 +67,7 @@ enum hero2_policy_state {
 	HERO2_POLICY_NO_TEMP,		/* off */
 	HERO2_POLICY_TIMEOUT,		/* off until the cable is pulled */
 	HERO2_POLICY_LIMIT,		/* off at the level the user wants */
+	HERO2_POLICY_RECHARGE,		/* off for one step, to start again */
 };
 
 struct hero2_policy {
@@ -72,6 +79,8 @@ struct hero2_policy {
 	bool expired;
 	bool full;			/* at the last step */
 	bool limited;			/* stopped at limit_end */
+	bool mix;			/* battery and charger both hot */
+	unsigned int recharge;		/* steps with a low voltage when done */
 	unsigned int no_temp;
 	unsigned int discharge;
 	long long budget;		/* mA * s */
@@ -90,6 +99,11 @@ struct hero2_policy_input {
 	int soc;		/* battery level in percent; negative: not known */
 	int limit_start;	/* charge again at this level and below */
 	int limit_end;		/* stop at this level; 100: no limit */
+	bool done;		/* the charger has finished */
+	int cycles;		/* of the battery; negative: not known */
+	bool wall;		/* the input is a wall charger */
+	bool chg_temp_valid;
+	int chg_temp;		/* of the charger, tenths of a degree Celsius */
 };
 
 struct hero2_policy_output {
@@ -97,6 +111,7 @@ struct hero2_policy_output {
 	bool charge;		/* false: charging has to be off */
 	int cc_ma;		/* charge current must not exceed this; 0: no limit */
 	int cv_mv;		/* float voltage must not exceed this; 0: no limit */
+	int input_ma;		/* input current must not exceed this; 0: no limit */
 };
 
 /* What the charger is fed from, for the currents by cable */
@@ -118,6 +133,7 @@ int hero2_source_input_ua(enum hero2_source source, long long ms, bool aicl,
 int hero2_source_charge_ua(enum hero2_source source);
 
 int hero2_policy_float_uv(int cycles);
+bool hero2_policy_chg_temp(int adc, int *temp);
 
 void hero2_policy_init(struct hero2_policy *p);
 void hero2_policy_step(struct hero2_policy *p,
