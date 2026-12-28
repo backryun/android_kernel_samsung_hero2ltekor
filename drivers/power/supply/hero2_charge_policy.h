@@ -112,6 +112,8 @@ int hero2_source_input_ua(enum hero2_source source, long long ms, bool aicl,
 			  int *aicl_drop);
 int hero2_source_charge_ua(enum hero2_source source);
 
+int hero2_policy_float_uv(int cycles);
+
 void hero2_policy_init(struct hero2_policy *p);
 void hero2_policy_step(struct hero2_policy *p,
 		       const struct hero2_policy_input *in,

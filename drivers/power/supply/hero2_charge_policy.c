@@ -19,8 +19,9 @@
  * Nothing there ever asks for more than the caller's normal values: the
  * output is "charging allowed or not" and upper limits.
  *
- * Separate from that, at the end of the file: Samsung's input and charge
- * currents by the kind of cable.
+ * Separate from that: the float voltage by the age of the battery
+ * (sec_bat_aging_check()) and, at the end of the file, Samsung's input and
+ * charge currents by the kind of cable.
  *
  * Left out: Samsung switches the buck converter off at 80 C (the phone then
  * runs from the battery; here that is the 50 C stop), stops the time while
@@ -32,6 +33,38 @@
 #define HERO2_BUDGET	((long long)HERO2_TIME_S * HERO2_TIME_STANDARD_MA)
 #define HERO2_RECHARGE_BUDGET \
 	((long long)HERO2_RECHARGE_TIME_S * HERO2_TIME_STANDARD_MA)
+
+/*
+ * battery,age_data of the stock device tree: the more charge cycles a battery
+ * has seen, the lower its float voltage.  Samsung's framework counts them.
+ */
+static const struct {
+	int cycles;
+	int float_uv;
+} hero2_age[] = {
+	{    0, HERO2_FLOAT_MV * 1000 },
+	{  200, 4325000 },
+	{  250, 4312500 },
+	{  300, 4287500 },
+	{ 1000, 4237500 },
+};
+
+/*
+ * The float voltage for a battery with @cycles charge cycles; negative: not
+ * known, which gets the voltage of an old battery.  That costs a new one some
+ * capacity, while the voltage of a new battery wears out an old one and lets
+ * it swell.
+ */
+int hero2_policy_float_uv(int cycles)
+{
+	unsigned int i = sizeof(hero2_age) / sizeof(hero2_age[0]) - 1;
+
+	if (cycles >= 0)
+		while (hero2_age[i].cycles > cycles)
+			i--;
+
+	return hero2_age[i].float_uv;
+}
 
 void hero2_policy_init(struct hero2_policy *p)
 {

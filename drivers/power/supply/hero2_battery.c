@@ -70,6 +70,11 @@ module_param(protect, bool, 0644);
 MODULE_PARM_DESC(protect,
 		 "Stop or slow down charging by battery temperature and time (default on)");
 
+static int cycles = -1;
+module_param(cycles, int, 0644);
+MODULE_PARM_DESC(cycles,
+		 "Charge cycles of the battery, for the float voltage; -1: not known, charge as an old one (default)");
+
 enum hero2_cable {
 	HERO2_CABLE_NONE,
 	HERO2_CABLE_USB,	/* SDP or CDP: "usb" online */
@@ -331,12 +336,22 @@ static bool hero2_battery_cable_current(struct hero2_battery *hb,
 	return cc != hb->cc_cable;
 }
 
-/* Ask the charger for what the policy decided; without limits: as at probe */
+/* The float voltage without the policy: as at probe, or less for the age */
+static int hero2_battery_cv(struct hero2_battery *hb)
+{
+	return min(hb->cv_max, hero2_policy_float_uv(READ_ONCE(cycles)));
+}
+
+/*
+ * Ask the charger for what the policy decided; without limits: as at probe,
+ * except for the float voltage, which the age of the battery always limits.
+ */
 static void hero2_battery_apply(struct hero2_battery *hb,
 				const struct hero2_policy_output *out)
 {
 	union power_supply_propval val;
 	bool charge = out->charge;
+	int cv = hero2_battery_cv(hb);
 	int ret;
 
 	if (!charge) {
@@ -353,16 +368,16 @@ static void hero2_battery_apply(struct hero2_battery *hb,
 					POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
 					&val);
 
-	val.intval = hb->cv_max;
+	val.intval = cv;
 	if (out->cv_mv)
-		val.intval = min(out->cv_mv * 1000, hb->cv_max);
+		val.intval = min(out->cv_mv * 1000, cv);
 	if (power_supply_set_property(hb->chg_psy,
 				      POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 				      &val))
 		ret = -EIO;
 
 	/* A limit the charger did not take: no charging rather than too much */
-	if (ret && (out->cc_ma || out->cv_mv)) {
+	if (ret && (out->cc_ma || out->cv_mv || cv < hb->cv_max)) {
 		dev_err_ratelimited(hb->dev,
 				    "charger refused a limit, charging off\n");
 		charge = false;
@@ -661,6 +676,8 @@ static int hero2_battery_state_show(struct seq_file *m, void *unused)
 	seq_printf(m, "charge: %d\n", hb->out.charge);
 	seq_printf(m, "cc_limit_ma: %d\n", hb->out.cc_ma);
 	seq_printf(m, "cv_limit_mv: %d\n", hb->out.cv_mv);
+	seq_printf(m, "cycles: %d\n", READ_ONCE(cycles));
+	seq_printf(m, "cv_age_mv: %d\n", hero2_battery_cv(hb) / 1000);
 	seq_printf(m, "time_left_s: %lld\n", left);
 	seq_printf(m, "cable_current: %d\n", cable_current);
 	seq_printf(m, "source: %d\n", hb->source);
