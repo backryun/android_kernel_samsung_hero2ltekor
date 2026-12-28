@@ -165,6 +165,11 @@ static void input(struct hero2_policy_input *in, int temp, int vbat_mv,
 	in->soc = 50;
 	in->limit_start = 0;
 	in->limit_end = 100;
+	in->done = false;
+	in->cycles = 1659;
+	in->wall = true;
+	in->chg_temp_valid = true;
+	in->chg_temp = 300;
 }
 
 static void test_table(void)
@@ -369,6 +374,176 @@ static void test_limit(void)
 	}
 }
 
+/* sec_bat_mix_temperature_check(): the input current when both are hot */
+static void test_mix(void)
+{
+	static const struct {
+		int temp, chg_temp;
+		bool valid, wall;
+		int input_ma;
+	} s[] = {
+		{ 399, 600, true, true, 0 },
+		{ 400, 499, true, true, 0 },
+		{ 400, 500, false, true, 0 },
+		{ 400, 500, true, false, 0 },	/* only at a wall charger */
+		{ 400, 500, true, true, 100 },
+		{ 380, 300, true, true, 100 },	/* the battery decides the end */
+		{ 370, 300, false, true, 100 },
+		{ NO_TEMP, 300, true, true, 100 },
+		{ 369, 600, true, true, 0 },
+		{ 450, 550, true, true, 100 },	/* also in swelling mode */
+		{ 450, 550, true, false, 0 },
+	};
+	struct hero2_policy_output out;
+	struct hero2_policy_input in;
+	struct hero2_policy p;
+	unsigned int i;
+
+	hero2_policy_init(&p);
+	for (i = 0; i < ARRAY_SIZE(s); i++) {
+		input(&in, s[i].temp, 4100, false);
+		in.chg_temp = s[i].chg_temp;
+		in.chg_temp_valid = s[i].valid;
+		in.wall = s[i].wall;
+		hero2_policy_step(&p, &in, &out);
+		CHECK(out.input_ma == s[i].input_ma,
+		      "mix step %u: input %d mA, want %d", i, out.input_ma,
+		      s[i].input_ma);
+	}
+	input(&in, 450, 4100, false);
+	in.chg_temp = 550;
+	hero2_policy_step(&p, &in, &out);
+	input(&in, UNPLUG, 4100, false);
+	hero2_policy_step(&p, &in, &out);
+	CHECK(!out.input_ma && !p.mix, "mix stays without a cable");
+}
+
+/* The charger's thermistor: the points, between them and outside */
+static void test_chg_temp(void)
+{
+	static const struct {
+		int adc, temp;
+		bool ok;
+	} t[] = {
+		{ 0, 0, false }, { -5, 0, false }, { 1, 800, true },
+		{ 368, 800, true }, { 972, 500, true }, { 3672, -200, true },
+		{ 3673, 0, false }, { 4095, 0, false },
+		{ 1351, 386, true },	/* 370 + 61 * 30 / 111 */
+	};
+	/* battery,chg_temp_table_adc and _data of the stock device tree */
+	static const struct {
+		int adc, temp;
+	} stock[] = {
+		{ 368, 800 }, { 433, 750 }, { 509, 700 }, { 600, 650 },
+		{ 708, 600 }, { 779, 570 }, { 829, 550 }, { 879, 530 },
+		{ 972, 500 }, { 1067, 470 }, { 1132, 450 }, { 1200, 430 },
+		{ 1301, 400 }, { 1412, 370 }, { 1501, 350 }, { 1583, 330 },
+		{ 1710, 300 }, { 1843, 270 }, { 1937, 250 }, { 2175, 200 },
+		{ 2408, 150 }, { 2634, 100 }, { 2856, 50 }, { 2944, 30 },
+		{ 3066, 0 }, { 3176, -30 }, { 3249, -50 }, { 3316, -70 },
+		{ 3407, -100 }, { 3547, -150 }, { 3672, -200 },
+	};
+	unsigned int i;
+	int adc, temp, last = 801;
+	bool ok;
+
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
+		temp = 0;
+		ok = hero2_policy_chg_temp(t[i].adc, &temp);
+		CHECK(ok == t[i].ok && temp == t[i].temp,
+		      "adc %d: %d %d, want %d %d", t[i].adc, ok, temp, t[i].ok,
+		      t[i].temp);
+	}
+	for (i = 0; i < ARRAY_SIZE(stock); i++)
+		CHECK(hero2_policy_chg_temp(stock[i].adc, &temp) &&
+		      temp == stock[i].temp, "adc %d: %d, stock %d",
+		      stock[i].adc, temp, stock[i].temp);
+	for (adc = 368; adc <= 3672; adc++) {
+		CHECK(hero2_policy_chg_temp(adc, &temp) && temp <= last &&
+		      last - temp <= 2, "adc %d: %d after %d", adc, temp, last);
+		last = temp;
+	}
+}
+
+/* sec_bat_check_recharge(): off for one step, then a new charge */
+static void test_recharge(void)
+{
+	static const struct {
+		int cycles, mv;
+	} age[] = {
+		{ -1, 4167 }, { 0, 4280 }, { 200, 4255 }, { 250, 4242 },
+		{ 300, 4217 }, { 1000, 4167 },
+	};
+	struct hero2_policy_output out;
+	struct hero2_policy_input in;
+	struct hero2_policy p;
+	unsigned int i, step, off;
+
+	for (i = 0; i < ARRAY_SIZE(age); i++) {
+		hero2_policy_init(&p);
+		input(&in, 250, age[i].mv + 1, true);
+		in.cycles = age[i].cycles;
+		in.done = true;
+		for (step = 0; step < 100; step++) {
+			hero2_policy_step(&p, &in, &out);
+			CHECK(out.charge, "recharge above %d mV", age[i].mv);
+		}
+		/* once is not enough, and not while the charger still works */
+		in.vbat_mv = age[i].mv;
+		hero2_policy_step(&p, &in, &out);
+		CHECK(out.charge, "recharge after one reading");
+		in.vbat_mv++;
+		hero2_policy_step(&p, &in, &out);
+		in.vbat_mv--;
+		hero2_policy_step(&p, &in, &out);
+		CHECK(out.charge, "recharge after readings apart");
+		in.done = false;
+		for (step = 0; step < 5; step++) {
+			hero2_policy_step(&p, &in, &out);
+			CHECK(out.charge, "recharge in top-off");
+		}
+		in.done = true;
+		in.vbat_mv = 0;
+		for (step = 0; step < 5; step++) {
+			hero2_policy_step(&p, &in, &out);
+			CHECK(out.charge, "recharge without a voltage");
+		}
+		in.vbat_mv = age[i].mv;
+		hero2_policy_step(&p, &in, &out);
+		hero2_policy_step(&p, &in, &out);
+		CHECK(out.state == HERO2_POLICY_RECHARGE && !out.charge,
+		      "no recharge at %d mV", age[i].mv);
+		/* the charger is off, then it charges */
+		in.done = false;
+		in.full = false;
+		for (step = 0, off = 0; step < 20; step++) {
+			hero2_policy_step(&p, &in, &out);
+			off += !out.charge;
+		}
+		CHECK(!off, "charging off for %u steps more", off);
+	}
+
+	/* cool: 150 mV below the float voltage; hot: swelling mode decides */
+	hero2_policy_init(&p);
+	input(&in, 140, 4088, true);
+	in.done = true;
+	for (step = 0; step < 5; step++) {
+		hero2_policy_step(&p, &in, &out);
+		CHECK(out.charge, "cool: recharge at 4088 mV");
+	}
+	in.vbat_mv = 4087;
+	hero2_policy_step(&p, &in, &out);
+	hero2_policy_step(&p, &in, &out);
+	CHECK(out.state == HERO2_POLICY_RECHARGE, "cool: no recharge");
+	hero2_policy_init(&p);
+	input(&in, 420, 4100, true);
+	in.done = true;
+	for (step = 0; step < 5; step++) {
+		hero2_policy_step(&p, &in, &out);
+		CHECK(out.state == HERO2_POLICY_SWELLING_WAIT, "hot: recharge");
+	}
+}
+
 /* battery,age_data, and what CNFG_04 becomes with it */
 static void test_age(void)
 {
@@ -430,6 +605,10 @@ static void test_random(void)
 		in.elapsed = rand() % 30;
 		in.soc = rand() % 102 - 1;
 		in.limit_start = rand() % 101;
+		in.done = in.full && rand() % 2;
+		in.cycles = rand() % 1500 - 1;
+		in.wall = rand() % 2;
+		in.chg_temp = 200 + rand() % 400;
 		in.limit_end = rand() % 4 ? 100 : 1 + rand() % 100;
 		hero2_policy_step(&p, &in, &out);
 		r = apply(&out);
@@ -441,6 +620,8 @@ static void test_random(void)
 		CHECK(r.cnfg_04 <= PROBE_CNFG_04 && (r.cnfg_04 & 0xc0) == 0x80,
 		      "random %u: CNFG_04 %02x", i, r.cnfg_04);
 		CHECK(out.cc_ma >= 0 && out.cv_mv >= 0, "random %u: limits", i);
+		CHECK(out.input_ma == 0 || out.input_ma == HERO2_MIX_INPUT_MA,
+		      "random %u: input %d mA", i, out.input_ma);
 		if (in.charger && in.soc >= in.limit_end && in.limit_end < 100)
 			CHECK(!out.charge, "random %u: charging at %d %%, limit %d",
 			      i, in.soc, in.limit_end);
@@ -556,6 +737,9 @@ int main(void)
 	test_table();
 	test_time();
 	test_limit();
+	test_mix();
+	test_chg_temp();
+	test_recharge();
 	test_age();
 	test_random();
 	test_cable();

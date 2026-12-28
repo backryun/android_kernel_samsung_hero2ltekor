@@ -14,7 +14,12 @@
  *    39 C.  At 15 C and below the current is reduced until 20 C;
  *  - sec_bat_calculate_safety_time(), sec_bat_time_management(): three hours
  *    of charging at 2600 mA, longer in proportion at a lower current; off
- *    after that until the cable is pulled.
+ *    after that until the cable is pulled;
+ *  - sec_bat_mix_temperature_check(): 100 mA from a wall charger while the
+ *    battery has 40 C and the charger 50 C, until the battery is below 37 C;
+ *  - sec_bat_check_recharge(): the charger does not start again by itself
+ *    once it is done (CNFG_01), so switch it off and on when the battery has
+ *    come down to the voltage for its age.
  *
  * Nothing there ever asks for more than the caller's normal values: the
  * output is "charging allowed or not" and upper limits.
@@ -41,16 +46,28 @@
  * battery,age_data of the stock device tree: the more charge cycles a battery
  * has seen, the lower its float voltage.  Samsung's framework counts them.
  */
-static const struct {
+static const struct hero2_age {
 	int cycles;
 	int float_uv;
+	int recharge_mv;
 } hero2_age[] = {
-	{    0, HERO2_FLOAT_MV * 1000 },
-	{  200, 4325000 },
-	{  250, 4312500 },
-	{  300, 4287500 },
-	{ 1000, 4237500 },
+	{    0, HERO2_FLOAT_MV * 1000, 4280 },
+	{  200, 4325000, 4255 },
+	{  250, 4312500, 4242 },
+	{  300, 4287500, 4217 },
+	{ 1000, 4237500, 4167 },
 };
+
+static const struct hero2_age *hero2_policy_age(int cycles)
+{
+	unsigned int i = sizeof(hero2_age) / sizeof(hero2_age[0]) - 1;
+
+	if (cycles >= 0)
+		while (hero2_age[i].cycles > cycles)
+			i--;
+
+	return &hero2_age[i];
+}
 
 /*
  * The float voltage for a battery with @cycles charge cycles; negative: not
@@ -60,13 +77,46 @@ static const struct {
  */
 int hero2_policy_float_uv(int cycles)
 {
-	unsigned int i = sizeof(hero2_age) / sizeof(hero2_age[0]) - 1;
+	return hero2_policy_age(cycles)->float_uv;
+}
 
-	if (cycles >= 0)
-		while (hero2_age[i].cycles > cycles)
-			i--;
+/* battery,chg_temp_table_adc and _data: the thermistor next to the charger */
+static const struct {
+	int adc;
+	int temp;
+} hero2_chg_temp[] = {
+	{  368,  800 }, {  433,  750 }, {  509,  700 }, {  600,  650 },
+	{  708,  600 }, {  779,  570 }, {  829,  550 }, {  879,  530 },
+	{  972,  500 }, { 1067,  470 }, { 1132,  450 }, { 1200,  430 },
+	{ 1301,  400 }, { 1412,  370 }, { 1501,  350 }, { 1583,  330 },
+	{ 1710,  300 }, { 1843,  270 }, { 1937,  250 }, { 2175,  200 },
+	{ 2408,  150 }, { 2634,  100 }, { 2856,   50 }, { 2944,   30 },
+	{ 3066,    0 }, { 3176,  -30 }, { 3249,  -50 }, { 3316,  -70 },
+	{ 3407, -100 }, { 3547, -150 }, { 3672, -200 },
+};
 
-	return hero2_age[i].float_uv;
+/*
+ * The temperature for a reading, straight lines between the points.  Above
+ * the hottest point it is that one's; false for a cold or missing thermistor.
+ */
+bool hero2_policy_chg_temp(int adc, int *temp)
+{
+	unsigned int i, n = sizeof(hero2_chg_temp) / sizeof(hero2_chg_temp[0]);
+
+	if (adc <= 0 || adc > hero2_chg_temp[n - 1].adc)
+		return false;
+	if (adc <= hero2_chg_temp[0].adc) {
+		*temp = hero2_chg_temp[0].temp;
+		return true;
+	}
+
+	for (i = 1; adc > hero2_chg_temp[i].adc; i++)
+		;
+	*temp = hero2_chg_temp[i].temp +
+		(hero2_chg_temp[i].adc - adc) *
+		(hero2_chg_temp[i - 1].temp - hero2_chg_temp[i].temp) /
+		(hero2_chg_temp[i].adc - hero2_chg_temp[i - 1].adc);
+	return true;
 }
 
 void hero2_policy_init(struct hero2_policy *p)
@@ -79,6 +129,8 @@ void hero2_policy_init(struct hero2_policy *p)
 	p->expired = false;
 	p->full = false;
 	p->limited = false;
+	p->mix = false;
+	p->recharge = 0;
 	p->no_temp = 0;
 	p->discharge = 0;
 	p->budget = HERO2_BUDGET;
@@ -164,6 +216,39 @@ static void hero2_policy_swelling(struct hero2_policy *p,
 		p->budget = HERO2_BUDGET;
 }
 
+/* sec_bat_mix_temperature_check(); one reading that fails changes nothing */
+static void hero2_policy_mix(struct hero2_policy *p,
+			     const struct hero2_policy_input *in)
+{
+	if (!in->wall)
+		p->mix = false;
+	else if (!in->temp_valid)
+		return;
+	else if (in->temp < HERO2_MIX_BAT_RECOVERY)
+		p->mix = false;
+	else if (in->temp >= HERO2_MIX_BAT && in->chg_temp_valid &&
+		 in->chg_temp >= HERO2_MIX_CHG)
+		p->mix = true;
+}
+
+/* sec_bat_check_recharge(): whether a charger that is done has to start again */
+static bool hero2_policy_recharge(struct hero2_policy *p,
+				  const struct hero2_policy_input *in)
+{
+	const struct hero2_age *age = hero2_policy_age(in->cycles);
+	int mv = p->cool ? age->float_uv / 1000 - 150 : age->recharge_mv;
+
+	if (!in->done || in->vbat_mv <= 0 || in->vbat_mv > mv) {
+		p->recharge = 0;
+		return false;
+	}
+	if (++p->recharge < HERO2_RECHARGE_STEPS)
+		return false;
+
+	p->recharge = 0;
+	return true;
+}
+
 /*
  * The user's limit.  Without a level nothing changes.  A start at or above the
  * end does no harm: charging then goes on again right below the end.
@@ -209,6 +294,7 @@ void hero2_policy_step(struct hero2_policy *p,
 	out->charge = true;
 	out->cc_ma = 0;
 	out->cv_mv = 0;
+	out->input_ma = 0;
 
 	/* Pulling the cable ends every state, also the expired time */
 	if (!in->charger) {
@@ -217,6 +303,9 @@ void hero2_policy_step(struct hero2_policy *p,
 	}
 
 	hero2_policy_limit(p, in);
+	hero2_policy_mix(p, in);
+	if (p->mix)
+		out->input_ma = HERO2_MIX_INPUT_MA;
 
 	if (!in->temp_valid) {
 		if (p->no_temp < HERO2_NO_TEMP_STEPS)
@@ -269,16 +358,20 @@ void hero2_policy_step(struct hero2_policy *p,
 		return;
 
 	/*
-	 * The charger starts again by itself.  That is a new charge with a
-	 * time of its own, as in sec_bat_check_recharge().  The time since a
-	 * step that found it full does not count: the phone may have slept
-	 * for hours in between.
+	 * A recharge is a new charge with a time of its own, as in
+	 * sec_bat_check_recharge().  The time since a step that found it full
+	 * does not count: the phone may have slept for hours in between.
 	 */
 	if (in->full) {
 		p->full = true;
 		p->budget = HERO2_RECHARGE_BUDGET;
+		if (hero2_policy_recharge(p, in)) {
+			out->state = HERO2_POLICY_RECHARGE;
+			out->charge = false;
+		}
 		return;
 	}
+	p->recharge = 0;
 	if (p->full) {
 		p->full = false;
 		return;
@@ -405,6 +498,8 @@ const char *hero2_policy_state_name(enum hero2_policy_state state)
 		return "timeout";
 	case HERO2_POLICY_LIMIT:
 		return "limit";
+	case HERO2_POLICY_RECHARGE:
+		return "recharge";
 	}
 
 	return "?";
