@@ -108,6 +108,8 @@ struct hero2_battery {
 	struct power_supply *gauge;
 	int cc_max;		/* uA and uV the charger held at probe */
 	int cv_max;
+	int limit_start;	/* levels in percent, from user space */
+	int limit_end;
 	int ilim_probe;
 
 	/* currents by cable, only touched by the work */
@@ -422,6 +424,11 @@ static void hero2_battery_measure(struct hero2_battery *hb,
 				       POWER_SUPPLY_PROP_CURRENT_AVG, &val))
 		in->discharging = val.intval < 0;
 
+	in->soc = power_supply_get_property(hb->gauge, POWER_SUPPLY_PROP_CAPACITY,
+					    &val) ? -1 : val.intval;
+	in->limit_start = READ_ONCE(hb->limit_start);
+	in->limit_end = READ_ONCE(hb->limit_end);
+
 	/* as max77854_get_charger_state(): top-off and done are "full" */
 	in->full = st->chg_dtls == MAX77854_CHG_DTLS_TOPOFF ||
 		   st->chg_dtls == MAX77854_CHG_DTLS_DONE;
@@ -488,7 +495,8 @@ static bool hero2_battery_policy(struct hero2_battery *hb,
 
 	return st->cable != HERO2_CABLE_NONE &&
 	       st->chg_dtls != MAX77854_CHG_DTLS_DONE &&
-	       hb->out.state != HERO2_POLICY_TIMEOUT;
+	       hb->out.state != HERO2_POLICY_TIMEOUT &&
+	       hb->out.state != HERO2_POLICY_LIMIT;
 }
 
 static void hero2_battery_work(struct work_struct *work)
@@ -578,9 +586,48 @@ static int hero2_battery_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_HEALTH:
 		val->intval = hero2_battery_policy_health(hb, st.health);
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		val->intval = READ_ONCE(hb->limit_start);
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		val->intval = READ_ONCE(hb->limit_end);
+		return 0;
 	default:
 		return -EINVAL;
 	}
+}
+
+/*
+ * The levels between which the battery is kept; 100 as the end is no limit.
+ * They come one after the other, so their order is the policy's business.
+ */
+static int hero2_battery_set_property(struct power_supply *psy,
+				      enum power_supply_property psp,
+				      const union power_supply_propval *val)
+{
+	struct hero2_battery *hb = power_supply_get_drvdata(psy);
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		if (val->intval < 0 || val->intval > 100)
+			return -EINVAL;
+		WRITE_ONCE(hb->limit_start, val->intval);
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		if (val->intval < 1 || val->intval > 100)
+			return -EINVAL;
+		WRITE_ONCE(hb->limit_end, val->intval);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int hero2_battery_property_is_writeable(struct power_supply *psy,
+					       enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
 }
 
 static const enum power_supply_property hero2_input_props[] = {
@@ -591,6 +638,8 @@ static const enum power_supply_property hero2_input_props[] = {
 
 static const enum power_supply_property hero2_bat_props[] = {
 	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
 };
 
 static const struct power_supply_desc hero2_ac_desc = {
@@ -619,6 +668,8 @@ static const struct power_supply_desc hero2_bat_desc = {
 	.properties = hero2_bat_props,
 	.num_properties = ARRAY_SIZE(hero2_bat_props),
 	.get_property = hero2_battery_get_property,
+	.set_property = hero2_battery_set_property,
+	.property_is_writeable = hero2_battery_property_is_writeable,
 };
 
 /* The regmap of the I2C device a phandle points to, once its driver has it */
@@ -676,6 +727,9 @@ static int hero2_battery_state_show(struct seq_file *m, void *unused)
 	seq_printf(m, "charge: %d\n", hb->out.charge);
 	seq_printf(m, "cc_limit_ma: %d\n", hb->out.cc_ma);
 	seq_printf(m, "cv_limit_mv: %d\n", hb->out.cv_mv);
+	seq_printf(m, "soc: %d\n", hb->in.soc);
+	seq_printf(m, "limit: %d to %d\n", READ_ONCE(hb->limit_start),
+		   READ_ONCE(hb->limit_end));
 	seq_printf(m, "cycles: %d\n", READ_ONCE(cycles));
 	seq_printf(m, "cv_age_mv: %d\n", hero2_battery_cv(hb) / 1000);
 	seq_printf(m, "time_left_s: %lld\n", left);
@@ -891,6 +945,7 @@ static int hero2_battery_probe(struct platform_device *pdev)
 	hb->dev = dev;
 	hb->state.health = POWER_SUPPLY_HEALTH_UNKNOWN;
 	hb->out.charge = true;
+	hb->limit_end = 100;
 	hero2_policy_init(&hb->policy);
 	ret = devm_mutex_init(dev, &hb->lock);
 	if (ret)

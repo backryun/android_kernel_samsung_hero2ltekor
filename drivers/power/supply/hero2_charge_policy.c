@@ -19,6 +19,9 @@
  * Nothing there ever asks for more than the caller's normal values: the
  * output is "charging allowed or not" and upper limits.
  *
+ * Not Samsung's: a battery level chosen by the user at which charging stops,
+ * which spares the battery the time at a high voltage.
+ *
  * Separate from that: the float voltage by the age of the battery
  * (sec_bat_aging_check()) and, at the end of the file, Samsung's input and
  * charge currents by the kind of cable.
@@ -75,6 +78,7 @@ void hero2_policy_init(struct hero2_policy *p)
 	p->cool = false;
 	p->expired = false;
 	p->full = false;
+	p->limited = false;
 	p->no_temp = 0;
 	p->discharge = 0;
 	p->budget = HERO2_BUDGET;
@@ -161,6 +165,26 @@ static void hero2_policy_swelling(struct hero2_policy *p,
 }
 
 /*
+ * The user's limit.  Without a level nothing changes.  A start at or above the
+ * end does no harm: charging then goes on again right below the end.
+ */
+static void hero2_policy_limit(struct hero2_policy *p,
+			       const struct hero2_policy_input *in)
+{
+	if (in->limit_end >= 100) {
+		p->limited = false;
+		return;
+	}
+	if (in->soc < 0)
+		return;
+
+	if (in->soc >= in->limit_end)
+		p->limited = true;
+	else if (in->soc <= in->limit_start)
+		p->limited = false;
+}
+
+/*
  * sec_bat_calculate_safety_time(): the current the time is counted with is
  * the charge current, or what the input can deliver if that is less.
  */
@@ -192,6 +216,8 @@ void hero2_policy_step(struct hero2_policy *p,
 		return;
 	}
 
+	hero2_policy_limit(p, in);
+
 	if (!in->temp_valid) {
 		if (p->no_temp < HERO2_NO_TEMP_STEPS)
 			p->no_temp++;
@@ -220,6 +246,11 @@ void hero2_policy_step(struct hero2_policy *p,
 		out->charge = false;
 	} else if (p->zone == HERO2_ZONE_COLD) {
 		out->state = HERO2_POLICY_COLD;
+		out->charge = false;
+	} else if (p->limited) {
+		/* a charge after this one gets the whole time again */
+		p->budget = HERO2_BUDGET;
+		out->state = HERO2_POLICY_LIMIT;
 		out->charge = false;
 	} else if (p->swelling && !p->swell_charging) {
 		out->state = HERO2_POLICY_SWELLING_WAIT;
@@ -372,6 +403,8 @@ const char *hero2_policy_state_name(enum hero2_policy_state state)
 		return "no-temperature";
 	case HERO2_POLICY_TIMEOUT:
 		return "timeout";
+	case HERO2_POLICY_LIMIT:
+		return "limit";
 	}
 
 	return "?";

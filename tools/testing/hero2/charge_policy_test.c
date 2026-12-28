@@ -162,6 +162,9 @@ static void input(struct hero2_policy_input *in, int temp, int vbat_mv,
 	in->cc_ma = 2100;
 	in->input_ma = 1800;
 	in->elapsed = 10;
+	in->soc = 50;
+	in->limit_start = 0;
+	in->limit_end = 100;
 }
 
 static void test_table(void)
@@ -306,6 +309,66 @@ static void test_time(void)
 	      "time passed while not charging");
 }
 
+/* The user's limit: off at the end, on again at the start, never more */
+static void test_limit(void)
+{
+	static const struct {
+		int soc, start, end, temp;
+		enum hero2_policy_state state;
+	} s[] = {
+		{ 79, 70, 80, 250, HERO2_POLICY_NORMAL },
+		{ 80, 70, 80, 250, HERO2_POLICY_LIMIT },
+		{ 79, 70, 80, 250, HERO2_POLICY_LIMIT },
+		{ 71, 70, 80, 250, HERO2_POLICY_LIMIT },
+		{ -1, 70, 80, 250, HERO2_POLICY_LIMIT },	/* no level */
+		{ 70, 70, 80, 250, HERO2_POLICY_NORMAL },
+		{ 75, 70, 80, 250, HERO2_POLICY_NORMAL },
+		{ 100, 70, 80, 250, HERO2_POLICY_LIMIT },
+		{ 100, 70, 80, 550, HERO2_POLICY_OVERHEAT },	/* heat first */
+		{ 100, 0, 100, 300, HERO2_POLICY_NORMAL },	/* limit gone */
+		{ 60, 80, 60, 250, HERO2_POLICY_LIMIT },	/* wrong order */
+		{ 60, 80, 60, 250, HERO2_POLICY_LIMIT },
+		{ 59, 80, 60, 250, HERO2_POLICY_NORMAL },
+		{ 90, 70, 80, UNPLUG, HERO2_POLICY_NORMAL },
+		{ 75, 70, 80, 250, HERO2_POLICY_NORMAL },	/* plugged in again */
+		{ 85, 70, 80, 420, HERO2_POLICY_LIMIT },
+		{ 60, 70, 80, 420, HERO2_POLICY_SWELLING_WAIT },
+	};
+	struct hero2_policy_output out;
+	struct hero2_policy_input in;
+	struct hero2_policy p;
+	unsigned int i;
+
+	hero2_policy_init(&p);
+	for (i = 0; i < ARRAY_SIZE(s); i++) {
+		input(&in, s[i].temp, 4100, false);
+		in.soc = s[i].soc;
+		in.limit_start = s[i].start;
+		in.limit_end = s[i].end;
+		hero2_policy_step(&p, &in, &out);
+		CHECK(out.state == s[i].state,
+		      "limit step %u: state %s, want %s", i,
+		      hero2_policy_state_name(out.state),
+		      hero2_policy_state_name(s[i].state));
+		CHECK(out.charge == (s[i].state == HERO2_POLICY_NORMAL),
+		      "limit step %u: charge %d", i, out.charge);
+	}
+
+	/* weeks on the cable: every charge from 70 to 80 has its own time */
+	hero2_policy_init(&p);
+	for (i = 0; i < 100000; i++) {
+		input(&in, 250, 4100, false);
+		in.soc = i / 100 % 2 ? 70 : 80;
+		in.limit_start = 70;
+		in.limit_end = 80;
+		hero2_policy_step(&p, &in, &out);
+		CHECK(out.charge == (in.soc == 70), "weeks, step %u: %s", i,
+		      hero2_policy_state_name(out.state));
+		if (failures > 20)
+			return;
+	}
+}
+
 /* battery,age_data, and what CNFG_04 becomes with it */
 static void test_age(void)
 {
@@ -365,6 +428,9 @@ static void test_random(void)
 		      rand() % 3 ? 3600 + rand() % 800 : 0, rand() % 10 == 0);
 		in.discharging = rand() % 4 == 0;
 		in.elapsed = rand() % 30;
+		in.soc = rand() % 102 - 1;
+		in.limit_start = rand() % 101;
+		in.limit_end = rand() % 4 ? 100 : 1 + rand() % 100;
 		hero2_policy_step(&p, &in, &out);
 		r = apply(&out);
 
@@ -375,6 +441,9 @@ static void test_random(void)
 		CHECK(r.cnfg_04 <= PROBE_CNFG_04 && (r.cnfg_04 & 0xc0) == 0x80,
 		      "random %u: CNFG_04 %02x", i, r.cnfg_04);
 		CHECK(out.cc_ma >= 0 && out.cv_mv >= 0, "random %u: limits", i);
+		if (in.charger && in.soc >= in.limit_end && in.limit_end < 100)
+			CHECK(!out.charge, "random %u: charging at %d %%, limit %d",
+			      i, in.soc, in.limit_end);
 		/* charging in the open only between the stop temperatures */
 		if (in.charger && in.temp_valid && out.charge)
 			CHECK(temp > HERO2_TEMP_LOW && temp < HERO2_TEMP_HIGH,
@@ -486,6 +555,7 @@ int main(void)
 	test_fields();
 	test_table();
 	test_time();
+	test_limit();
 	test_age();
 	test_random();
 	test_cable();
