@@ -3176,7 +3176,9 @@
 	/*
 	 * Maxim MAX86902 or one of its successors: registers and part number
 	 * of the MAX30102.  The stock device tree says 0x51, Samsung's driver
-	 * talks to 0x57.  LED currents of that driver: red 0, infrared 51 mA.
+	 * talks to 0x57.  LED currents: 51 mA each, what Samsung's algorithm
+	 * sets on a finger (libhr.so of the stock ROM, which needs both colors;
+	 * the stock driver itself starts with red off).
 	 * The driver switches the supplies on for a measurement and off again.
 	 */
 	heart-rate@57 {
@@ -3185,7 +3187,7 @@
 		interrupts-extended = <&gpa1 7 IRQ_TYPE_LEVEL_LOW>;
 		vdd-supply = <&max77838_ldo2>;
 		vled-supply = <&max77838_ldo4>;
-		maxim,red-led-current-microamp = <0>;
+		maxim,red-led-current-microamp = <50800>;
 		maxim,ir-led-current-microamp = <50800>;
 		pinctrl-0 = <&hrm_irq>;
 		pinctrl-names = "default";
