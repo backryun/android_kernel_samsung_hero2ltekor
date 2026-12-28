@@ -60,6 +60,7 @@ enum hero2_policy_state {
 	HERO2_POLICY_COLD,		/* off */
 	HERO2_POLICY_NO_TEMP,		/* off */
 	HERO2_POLICY_TIMEOUT,		/* off until the cable is pulled */
+	HERO2_POLICY_LIMIT,		/* off at the level the user wants */
 };
 
 struct hero2_policy {
@@ -70,6 +71,7 @@ struct hero2_policy {
 	bool cool;
 	bool expired;
 	bool full;			/* at the last step */
+	bool limited;			/* stopped at limit_end */
 	unsigned int no_temp;
 	unsigned int discharge;
 	long long budget;		/* mA * s */
@@ -85,6 +87,9 @@ struct hero2_policy_input {
 	int cc_ma;		/* charge current without any reduction */
 	int input_ma;		/* input current limit */
 	unsigned int elapsed;	/* seconds since the previous step */
+	int soc;		/* battery level in percent; negative: not known */
+	int limit_start;	/* charge again at this level and below */
+	int limit_end;		/* stop at this level; 100: no limit */
 };
 
 struct hero2_policy_output {
