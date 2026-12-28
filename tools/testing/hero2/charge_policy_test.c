@@ -306,6 +306,43 @@ static void test_time(void)
 	      "time passed while not charging");
 }
 
+/* battery,age_data, and what CNFG_04 becomes with it */
+static void test_age(void)
+{
+	static const struct {
+		int cycles;
+		int uv;
+		unsigned int cnfg_04;
+	} age[] = {
+		{ -1, 4237500, 0x8f },	/* not known: as an old battery */
+		{ -1000, 4237500, 0x8f },
+		{ 0, 4350000, 0x98 },
+		{ 199, 4350000, 0x98 },
+		{ 200, 4325000, 0x96 },
+		{ 249, 4325000, 0x96 },
+		{ 250, 4312500, 0x95 },
+		{ 299, 4312500, 0x95 },
+		{ 300, 4287500, 0x93 },
+		{ 999, 4287500, 0x93 },
+		{ 1000, 4237500, 0x8f },
+		{ 1659, 4237500, 0x8f },
+		{ 2147483647, 4237500, 0x8f },
+	};
+	unsigned int i, reg;
+	int uv;
+
+	for (i = 0; i < ARRAY_SIZE(age); i++) {
+		uv = hero2_policy_float_uv(age[i].cycles);
+		reg = (PROBE_CNFG_04 & ~MAX77854_CNFG_04_CV_PRM) |
+		      max77854_cv_to_field(uv);
+		CHECK(uv == age[i].uv && reg == age[i].cnfg_04,
+		      "%d cycles: %d uV, CNFG_04 %02x, want %d, %02x",
+		      age[i].cycles, uv, reg, age[i].uv, age[i].cnfg_04);
+		CHECK(uv > HERO2_SWELL_FLOAT_MV * 1000,
+		      "%d cycles: below the swelling voltage", age[i].cycles);
+	}
+}
+
 /* Whatever comes in: never more than at probe, only bit 0 of CNFG_00 moves */
 static void test_random(void)
 {
@@ -449,6 +486,7 @@ int main(void)
 	test_fields();
 	test_table();
 	test_time();
+	test_age();
 	test_random();
 	test_cable();
 
